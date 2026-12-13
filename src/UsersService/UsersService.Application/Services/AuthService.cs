@@ -7,8 +7,6 @@ namespace UsersService.Application.Services
 {
     public sealed class AuthService(IUserRepository userRepository, IPasswordHasher passwordHasher, IJwtTokenGenerator tokenGenerator) : IAuthService
     {
-        public Task<bool> UserExistsAsync(Guid id, CancellationToken ct) => userRepository.ExistsAsync(id, ct);
-
         public async Task RegisterAsync(RegisterUserDto credentials, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(credentials.Password))

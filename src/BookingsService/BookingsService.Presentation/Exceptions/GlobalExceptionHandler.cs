@@ -1,5 +1,4 @@
 using BookingsService.Domain.SystemExceptions;
-using BookingsService.Application.Interfaces;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
@@ -15,11 +14,9 @@ internal sealed class GlobalExceptionHandler(
     {
         var status = exception switch
         {
-            UnauthenticatedException => StatusCodes.Status401Unauthorized,
             ForbiddenException => StatusCodes.Status403Forbidden,
             NotFoundException => StatusCodes.Status404NotFound,
             BookingStateException or ActiveBookingLimitExceededException => StatusCodes.Status409Conflict,
-            DependencyUnavailableException => StatusCodes.Status503ServiceUnavailable,
             _ => StatusCodes.Status500InternalServerError
         };
 
@@ -27,8 +24,6 @@ internal sealed class GlobalExceptionHandler(
             logger.LogError(exception, "Request failed with status {StatusCode}", status);
 
         context.Response.StatusCode = status;
-        if (status == StatusCodes.Status401Unauthorized)
-            context.Response.Headers.WWWAuthenticate = "Bearer";
 
         var problemDetails = new ProblemDetails
         {

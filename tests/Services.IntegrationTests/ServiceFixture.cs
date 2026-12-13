@@ -19,7 +19,8 @@ public sealed class ServiceFixture : IAsyncLifetime
 {
     private static readonly string[] ServiceNames = ["users", "events", "bookings"];
     private readonly string _suffix = Guid.NewGuid().ToString("N");
-    private readonly string _jwtSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public const string JwtIssuer = "integration-tests";
+    public const string JwtAudience = "integration-api";
     private PostgreSqlContainer? _container;
     private KafkaContainer? _kafka;
     private string? _adminConnection;
@@ -29,7 +30,7 @@ public sealed class ServiceFixture : IAsyncLifetime
 
     public volatile bool PausePublishing;
     public string KafkaBootstrapServers { get; private set; } = null!;
-    public string InternalKey { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public string JwtSecret { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public string UsersConnection => ConnectionFor("users");
     public string EventsConnection => ConnectionFor("events");
     public string BookingsConnection => ConnectionFor("bookings");
@@ -70,9 +71,7 @@ public sealed class ServiceFixture : IAsyncLifetime
         _events = CreateFactory<EventsController>(EventsConnection);
         using var users = Users();
         using var events = Events();
-        var bookingsSettings = SettingsFor(BookingsConnection);
-        bookingsSettings["Services:Users"] = users.BaseAddress!.AbsoluteUri;
-        _bookings = new ServiceFactory<BookingsController>(bookingsSettings, services =>
+        _bookings = new ServiceFactory<BookingsController>(SettingsFor(BookingsConnection), services =>
         {
             services.AddSingleton<KafkaBookingEventPublisher>();
             services.AddSingleton<IBookingEventPublisher>(provider =>
@@ -126,11 +125,11 @@ public sealed class ServiceFixture : IAsyncLifetime
     private Dictionary<string, string?> SettingsFor(string connection) => new()
     {
         ["ConnectionStrings:Database"] = connection,
-        ["Jwt:Secret"] = _jwtSecret,
-        ["Jwt:Issuer"] = "integration-tests",
-        ["Jwt:Audience"] = "integration-tests",
+        ["Jwt:Secret"] = JwtSecret,
+        ["Jwt:Issuer"] = JwtIssuer,
+        ["Jwt:Audience"] = JwtAudience,
         ["Jwt:LifetimeMinutes"] = "10",
-        ["InternalApi:Key"] = InternalKey,
+        ["Registration:AllowAdmin"] = "true",
         ["Kafka:BootstrapServers"] = KafkaBootstrapServers,
         ["Kafka:ConsumerGroup"] = "events-integration-" + _suffix
     };

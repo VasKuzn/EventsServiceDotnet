@@ -1,13 +1,131 @@
+x-api-environment: &api-environment
+  ASPNETCORE_ENVIRONMENT: Development
+  Jwt__Secret: "${JWT_SECRET:-}"
+  Jwt__Issuer: "${JWT_ISSUER:-EventsService}"
+  Jwt__Audience: "${JWT_AUDIENCE:-EventsService.Api}"
+
+x-api-healthcheck: &api-healthcheck
+  test:
+    - CMD
+    - bash
+    - -ec
+    - |
+      exec 3<>/dev/tcp/127.0.0.1/8080
+      printf 'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+      read -r protocol status reason <&3
+      test "$$status" = 200
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  healthcheck:
+    test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
 services:
+  users:
+    build:
+      context: .
+      dockerfile: src/UsersService/Dockerfile
+    environment:
+      <<: *api-environment
+      Registration__AllowAdmin: "${ALLOW_ADMIN_REGISTRATION:-false}"
+      ConnectionStrings__Database: >-
+        Host=users-db;Port=5432;Database=events_users;Username=users_app;Password="${USERS_DB_PASSWORD:-}"
+    ports:
+      - "127.0.0.1:${USERS_PORT:-5101}:8080"
+    healthcheck: *api-healthcheck
+    depends_on:
+      users-db:
+        condition: service_healthy
+
+  events:
+    build:
+      context: .
+      dockerfile: src/EventsService/Dockerfile
+    environment:
+      <<: *api-environment
+      ConnectionStrings__Database: >-
+        Host=events-db;Port=5432;Database=events_catalog;Username=events_app;Password="${EVENTS_DB_PASSWORD:-}"
+      Kafka__BootstrapServers: "${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}"
+      Kafka__ConsumerGroup: "${KAFKA_CONSUMER_GROUP:-events-service}"
+    ports:
+      - "127.0.0.1:${EVENTS_PORT:-5102}:8080"
+    healthcheck: *api-healthcheck
+    depends_on:
+      events-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  bookings:
+    build:
+      context: .
+      dockerfile: src/BookingsService/Dockerfile
+    environment:
+      <<: *api-environment
+      ConnectionStrings__Database: >-
+        Host=bookings-db;Port=5432;Database=events_bookings;Username=bookings_app;Password="${BOOKINGS_DB_PASSWORD:-}"
+      Kafka__BootstrapServers: "${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}"
+    ports:
+      - "127.0.0.1:${BOOKINGS_PORT:-5103}:8080"
+    healthcheck: *api-healthcheck
+    depends_on:
+      bookings-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  users-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: events_users
+      POSTGRES_USER: users_app
+      POSTGRES_PASSWORD: "${USERS_DB_PASSWORD:-}"
+    volumes:
+      - users-data:/var/lib/postgresql/data
+
+  events-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: events_catalog
+      POSTGRES_USER: events_app
+      POSTGRES_PASSWORD: "${EVENTS_DB_PASSWORD:-}"
+    volumes:
+      - events-data:/var/lib/postgresql/data
+
+  bookings-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: events_bookings
+      POSTGRES_USER: bookings_app
+      POSTGRES_PASSWORD: "${BOOKINGS_DB_PASSWORD:-}"
+    volumes:
+      - bookings-data:/var/lib/postgresql/data
+
+  kafka-volume-init:
+    image: apache/kafka:4.1.2
+    user: "0:0"
+    entrypoint: ["chown", "1000:1000", "/tmp/kraft-combined-logs"]
+    volumes:
+      - kafka-data:/tmp/kraft-combined-logs
+
   kafka:
     image: apache/kafka:4.1.2
+    depends_on:
+      kafka-volume-init:
+        condition: service_completed_successfully
     ports:
-      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
     environment:
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: HOST://:9092,INTERNAL://:29092,CONTROLLER://:29093
-      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:${KAFKA_PORT:-9092},INTERNAL://kafka:29092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -18,8 +136,16 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:29092", "--list"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
     volumes:
       - kafka-data:/tmp/kraft-combined-logs
 
 volumes:
+  users-data:
+  events-data:
+  bookings-data:
   kafka-data:

@@ -10,24 +10,62 @@
 
 У каждого сервиса свой `DbContext` и миграции в `Infrastructure/DataAccess/Migrations`. Бронь хранит ID пользователя и события, а сервис событий ведёт собственный учёт мест.
 
+## JWT и права доступа
+
+JWT выдаёт UsersService через `POST /auth/login`. EventsService и BookingsService проверяют подпись HS256, срок действия, издателя и аудиторию. Во всех трёх конфигурациях должны совпадать `Jwt:Secret`, `Jwt:Issuer` и `Jwt:Audience`. По умолчанию токен действует 60 минут.
+
+| Запросы | Доступ |
+| --- | --- |
+| `GET /events`, `GET /events/{id}` | Публичный |
+| `POST /events`, `PUT /events/{id}`, `DELETE /events/{id}` | JWT с ролью `Admin` |
+| `POST /events/{id}/book` | Действительный JWT, владелец назначается из `sub` |
+| `GET /bookings/{id}`, `DELETE /bookings/{id}` | Владелец или `Admin` |
+
+Events и Bookings проверяют JWT локально. Запрос к защищённому маршруту без действительного токена получает `401 Unauthorized`. Пользователь с действительным токеном и ролью `User` получает `403 Forbidden` при попытке изменить события.
+
+Учебная регистрация с ролью `Admin` доступна в окружении `Development` при `Registration:AllowAdmin=true`. В Compose этот параметр задаёт `ALLOW_ADMIN_REGISTRATION`. При выключенной настройке запрос на регистрацию с ролью `Admin` получает `403`.
+
 ## Подтверждение и отмена через Kafka
 
-- BookingsService проверяет пользователя через UsersService и принимает бронь со статусом `Pending`. Лимит активных броней проверяется по собственной БД. Владельцы и администраторы могут читать и отменять записи даже после удаления события из каталога.
+- BookingsService принимает бронь со статусом `Pending` и проверяет лимит активных броней по собственной БД. Владельцы и администраторы могут читать и отменять записи даже после удаления события из каталога.
 - Фоновый обработчик меняет статус на `Confirmed` и в той же транзакции сохраняет уведомление в таблицу `booking_outbox`. После коммита отдельный обработчик отправляет JSON в топик `booking-confirmed` с ID события в качестве ключа. Запись удаляется из очереди после подтверждения доставки брокером.
 - EventsService читает уведомления и списывает места. Повторное сообщение с тем же ID брони обрабатывается один раз. Подписчик логирует и пропускает уведомления об отсутствующем или начавшемся событии и брони, для которых не хватило мест. Статус `Confirmed` в API броней отражает состояние в BookingsService, а доступные места обновляются отдельно, после обработки сообщения.
 - Отмена отправляется в топик `booking-cancelled`. EventsService возвращает ранее списанные места ровно один раз. Если отмена пришла раньше подтверждения, позднее подтверждение пропускается.
 
 Оба контракта и имена топиков находятся в `EventsService.Contracts`. При старте EventsService создаёт оба топика с тремя разделами и повторяет попытку в фоне при временной недоступности Kafka.
 
+API работают со своими базами. Межсервисный обмен идёт через Kafka без HTTP-вызовов между сервисами. Продюсер в BookingsService зарегистрирован как singleton и освобождает клиент Kafka при остановке. Подписчик в EventsService создаёт отдельный scope для каждого сообщения и фиксирует смещение после обработки.
+
+## Запуск в Docker
+
+[Compose](compose.yaml) запускает три API, три отдельных PostgreSQL и Kafka. Каждый API собирается своим многоступенчатым Dockerfile из каталога сервиса в `src/`. После применения миграций API отвечает на `GET /health`. Одноразовый контейнер `kafka-volume-init` назначает владельца тома Kafka и завершается с кодом `0`.
+
+Из каталога с решением создайте локальный `.env`, если его ещё нет:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Заполните `JWT_SECRET` случайным значением длиной от 32 байт и задайте три пароля PostgreSQL в `USERS_DB_PASSWORD`, `EVENTS_DB_PASSWORD` и `BOOKINGS_DB_PASSWORD`. Для ключа и паролей подойдут случайные шестнадцатеричные строки. Один набор `JWT_SECRET`, `JWT_ISSUER` и `JWT_AUDIENCE` передаётся всем API. Для учебного прогона укажите `ALLOW_ADMIN_REGISTRATION=true`, как в `.env.example`. Docker читает значения из `.env`, который исключён из Git.
+
+```powershell
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Swagger с кнопкой **Authorize** доступен по адресам из таблицы. Вставляйте JWT без префикса `Bearer`. Если одновременно запущены локальные API, можно выбрать другие порты через `USERS_PORT`, `EVENTS_PORT` и `BOOKINGS_PORT` в `.env`. В сети Compose API обращаются к своим базам по именам `users-db`, `events-db` и `bookings-db`, а Events и Bookings используют `KAFKA_BOOTSTRAP_SERVERS` со значением `kafka:29092` по умолчанию.
+
+Команда `docker compose down` останавливает стек и сохраняет тома с данными.
+
 ## Локальный запуск
 
-Понадобятся .NET SDK 10, PostgreSQL и Kafka. Запустите локальный брокер из каталога с решением:
+Для запуска API из терминала или IDE понадобятся .NET SDK 10, PostgreSQL и Kafka. Из каталога с решением можно поднять только брокер:
 
 ```powershell
 docker compose up -d kafka
 ```
 
-Для запущенных на компьютере API адрес Kafka по умолчанию — `localhost:9092`. Для контейнеров в сети Compose используйте `kafka:29092`. Укажите адрес в `Kafka:BootstrapServers` сервисов Events и Bookings. EventsService использует группу `Kafka:ConsumerGroup` со значением `events-service` по умолчанию. Все экземпляры EventsService, работающие с одной БД, должны использовать одно и то же имя группы.
+Для запущенных на компьютере API адрес Kafka по умолчанию — `localhost:9092`. Если поменяли `KAFKA_PORT`, используйте этот порт в `Kafka:BootstrapServers` сервисов Events и Bookings. EventsService использует группу `Kafka:ConsumerGroup` со значением `events-service` по умолчанию. Все экземпляры EventsService, работающие с одной БД, используют одно и то же имя группы.
 
 При первом запуске создайте три базы через pgAdmin или выполните команды в `psql`:
 
@@ -49,15 +87,12 @@ CREATE DATABASE events_bookings;
 | `EventsService.Presentation` | `EventsServiceDotnet.Events` | `events_catalog` |
 | `BookingsService.Presentation` | `EventsServiceDotnet.Bookings` | `events_bookings` |
 
-Пример для сервиса пользователей. Во всех трёх файлах используйте одинаковый `Jwt:Secret`. Для UsersService и BookingsService дополнительно задайте одинаковый `InternalApi:Key`. Для этих двух ключей сгенерируйте разные случайные значения длиной от 32 байт каждое. В строке подключения укажите учётные данные PostgreSQL и базу соответствующего сервиса.
+Пример для сервиса пользователей. Во всех трёх файлах используйте одинаковый `Jwt:Secret`. Если переопределяете `Jwt:Issuer` или `Jwt:Audience`, укажите одинаковые значения во всех трёх сервисах. В строке подключения укажите учётные данные PostgreSQL и базу соответствующего сервиса.
 
 ```json
 {
   "Jwt": {
     "Secret": "<секрет подписи JWT>"
-  },
-  "InternalApi": {
-    "Key": "<ключ внутренних HTTP-запросов>"
   },
   "ConnectionStrings": {
     "Database": "Host=localhost;Port=5432;Database=events_users;Username=postgres;Password=<пароль>"
@@ -70,8 +105,13 @@ CREATE DATABASE events_bookings;
 ```powershell
 $usersProject = 'src/UsersService/UsersService.Presentation/UsersService.Presentation.csproj'
 dotnet user-secrets set 'Jwt:Secret' '<секрет подписи JWT>' --project $usersProject
-dotnet user-secrets set 'InternalApi:Key' '<ключ внутренних HTTP-запросов>' --project $usersProject
 dotnet user-secrets set 'ConnectionStrings:Database' 'Host=localhost;Port=5432;Database=events_users;Username=postgres;Password=<пароль>' --project $usersProject
+```
+
+Для учебного прогона с регистрацией администратора включите её в UsersService.
+
+```powershell
+dotnet user-secrets set 'Registration:AllowAdmin' 'true' --project $usersProject
 ```
 
 ### Запуск API
@@ -96,14 +136,22 @@ dotnet run --project src/EventsService/EventsService.Presentation
 dotnet run --project src/BookingsService/BookingsService.Presentation
 ```
 
-При нестандартном порте UsersService укажите его адрес в `secrets.json` сервиса броней под ключом `Services:Users`.
+## Сквозная проверка
 
-### Первый запрос
+После запуска стека выполните из корня проекта:
 
-1. В Swagger сервиса пользователей вызовите `POST /auth/register`. Для создания событий укажите `"role": "Admin"`.
-2. Вызовите `POST /auth/login` с теми же логином и паролем и скопируйте `token`.
-3. В Swagger сервиса событий нажмите **Authorize**, вставьте токен и создайте событие через `POST /events`. В Swagger сервиса броней авторизуйтесь тем же токеном и вызовите `POST /events/{id}/book` с ID созданного события.
-4. Проверьте `GET /bookings/{id}` до перехода в `Confirmed`, а затем `availableSeats` в `GET /events/{id}`. После `DELETE /bookings/{id}` место вернётся, когда EventsService обработает отмену.
+```powershell
+.\scripts\smoke-test.ps1
+```
+
+Скрипт регистрирует администратора и обычного пользователя и получает их JWT. Он проверяет `403` для `POST`, `PUT` и `DELETE` событий с токеном обычного пользователя и `401` для создания, чтения и отмены брони без токена. Затем он ждёт статус `Confirmed` и изменение `availableSeats` с `2` до `1`. В выводе будут ID созданных события и брони. Для нестандартных портов передайте адреса через параметры `-UsersUrl`, `-EventsUrl` и `-BookingsUrl`.
+
+Ту же проверку можно пройти в Swagger:
+
+1. В UsersService зарегистрируйте двух пользователей через `POST /auth/register`. Для администратора укажите `"role": "Admin"`. Получите оба токена через `POST /auth/login`.
+2. В EventsService нажмите **Authorize** с токеном администратора и вызовите `POST /events` для события в будущем. Сохраните его ID и начальное значение `availableSeats`.
+3. В BookingsService нажмите **Authorize** с токеном обычного пользователя и вызовите `POST /events/{id}/book`. Проверьте `GET /bookings/{id}` по ID брони до статуса `Confirmed`.
+4. В EventsService дождитесь уменьшения `availableSeats` в `GET /events/{id}`. Списание выполняет подписчик Kafka, когда получает `BookingConfirmed`.
 
 ## Directory.Build.props
 
@@ -123,4 +171,6 @@ dotnet run --project src/BookingsService/BookingsService.Presentation
 dotnet test tests/Services.UnitTests/Services.UnitTests.csproj
 ```
 
-`dotnet test EventsService.slnx` запускает юнит-тесты и сквозные тесты трёх API. Сквозные тесты по умолчанию поднимают PostgreSQL и Kafka через Docker. Для проверки с отдельными тестовыми экземплярами задайте `EVENTS_SERVICE_TEST_POSTGRES` строкой подключения к роли с правом создания баз и `EVENTS_SERVICE_TEST_KAFKA` адресом брокера. Тесты создают и удаляют собственные базы со случайными именами и используют отдельную группу потребителей Kafka.
+`dotnet test EventsService.slnx` запускает юнит-тесты и сквозные тесты трёх API. Сквозные тесты проверяют валидацию JWT и права доступа, наличие сообщения в Kafka, повторную доставку и отдельные базы. Тест outbox приостанавливает публикацию и убеждается, что бронь уже подтверждена в своей БД, а число мест меняется только после доставки сообщения.
+
+Сквозные тесты по умолчанию поднимают PostgreSQL и Kafka через Docker. Для проверки с отдельными тестовыми экземплярами задайте `EVENTS_SERVICE_TEST_POSTGRES` строкой подключения к роли с правом создания баз и `EVENTS_SERVICE_TEST_KAFKA` адресом брокера. Тесты создают и удаляют собственные базы со случайными именами и используют отдельную группу потребителей Kafka.

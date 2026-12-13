@@ -8,9 +8,6 @@ namespace UsersService.Infrastructure.Repositories
 {
     public sealed class UserRepository(UsersDbContext dbContext) : IUserRepository
     {
-        public Task<bool> ExistsAsync(Guid id, CancellationToken ct) =>
-            dbContext.Users.AnyAsync(user => user.Id == id && user.PasswordHash != "!", ct);
-
         public Task<User?> FindByLoginAsync(string login, CancellationToken ct)
         {
             return dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Login == login, ct);

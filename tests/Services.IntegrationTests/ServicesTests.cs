@@ -1,9 +1,13 @@
 using Confluent.Kafka;
 using EventsService.Contracts;
+using Microsoft.IdentityModel.Tokens;
 using Npgsql;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 
 namespace Services.IntegrationTests;
@@ -47,17 +51,13 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
     }
 
     [Fact]
-    public async Task ConcurrentBookings_UseAvailableSeats_AndMissingOwnerReturnsUnauthorized()
+    public async Task Bookings_AcceptsIssuedJwtUntilExpiryIndependentlyOfUsersDatabase()
     {
         var adminToken = await RegisterAsync("Admin");
-        var ownerToken = await RegisterAsync();
         var deletedLogin = $"deleted-{Guid.NewGuid():N}";
         var staleToken = await RegisterAsync(login: deletedLogin);
         using var events = Authorize(fixture.Events(), adminToken);
-        var eventId = await CreateEventAsync(events, 2);
-        var path = $"/events/{eventId}/book";
-        using var owner = Authorize(fixture.Bookings(), ownerToken);
-        using var admin = Authorize(fixture.Bookings(), adminToken);
+        var eventId = await CreateEventAsync(events, 1);
         using var deleted = Authorize(fixture.Bookings(), staleToken);
 
         await using (var users = new NpgsqlConnection(fixture.UsersConnection))
@@ -68,7 +68,22 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
         }
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await deleted.PostAsync(path, null)).StatusCode);
+        using var response = await deleted.PostAsync($"/events/{eventId}/book", null);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        await WaitForStatusAsync(deleted, response.Headers.Location!.AbsolutePath, "Confirmed");
+        await WaitForSeatsAsync(events, eventId, 0);
+    }
+
+    [Fact]
+    public async Task ConcurrentBookings_OnlyKafkaConsumerSpendsAvailableSeats()
+    {
+        var adminToken = await RegisterAsync("Admin");
+        var ownerToken = await RegisterAsync();
+        using var events = Authorize(fixture.Events(), adminToken);
+        var eventId = await CreateEventAsync(events, 2);
+        var path = $"/events/{eventId}/book";
+        using var owner = Authorize(fixture.Bookings(), ownerToken);
+        using var admin = Authorize(fixture.Bookings(), adminToken);
         Assert.Equal(2, await AvailableSeatsAsync(events, eventId));
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 8)
@@ -78,6 +93,54 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
         foreach (var response in responses)
             await WaitForStatusAsync(admin, response.Headers.Location!.AbsolutePath, "Confirmed");
         Assert.Equal(0, await AvailableSeatsAsync(events, eventId));
+    }
+
+    [Fact]
+    public async Task JwtBearer_RequiresAuthenticationForBookingsAndAdminForEventWrites()
+    {
+        using var bookings = fixture.Bookings();
+        var eventId = Guid.NewGuid();
+        using var anonymousBooking = await bookings.PostAsync($"/events/{eventId}/book", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousBooking.StatusCode);
+
+        using var events = Authorize(fixture.Events(), await RegisterAsync());
+        using var create = await events.PostAsync("/events", null);
+        using var update = await events.PutAsync($"/events/{eventId}", null);
+        using var delete = await events.DeleteAsync($"/events/{eventId}");
+        Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, update.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("signature")]
+    [InlineData("issuer")]
+    [InlineData("audience")]
+    [InlineData("expiry")]
+    [InlineData("subject")]
+    public async Task JwtBearer_RejectsInvalidTokenInBothProtectedApis(string invalidClaim)
+    {
+        var now = DateTime.UtcNow;
+        var key = invalidClaim == "signature" ? fixture.JwtSecret + "-different" : fixture.JwtSecret;
+        var token = new JwtSecurityToken(
+            issuer: invalidClaim == "issuer" ? "wrong-issuer" : ServiceFixture.JwtIssuer,
+            audience: invalidClaim == "audience" ? "wrong-audience" : ServiceFixture.JwtAudience,
+            claims:
+            [
+                new Claim(JwtRegisteredClaimNames.Sub, invalidClaim == "subject" ? "invalid-id" : Guid.NewGuid().ToString()),
+                new Claim("role", "Admin")
+            ],
+            notBefore: now.AddHours(-1),
+            expires: invalidClaim == "expiry" ? now.AddMinutes(-1) : now.AddMinutes(5),
+            signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)), SecurityAlgorithms.HmacSha256));
+        var jwt = new JwtSecurityTokenHandler().WriteToken(token);
+
+        using var events = Authorize(fixture.Events(), jwt);
+        using var bookings = Authorize(fixture.Bookings(), jwt);
+        using var create = await events.PostAsync("/events", null);
+        using var book = await bookings.PostAsync($"/events/{Guid.NewGuid()}/book", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, create.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, book.StatusCode);
     }
 
     [Fact]

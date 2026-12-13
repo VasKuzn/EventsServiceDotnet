@@ -1,5 +1,4 @@
 using BookingsService.Application.DataTransferObjects.Bookings;
-using BookingsService.Application.Interfaces;
 using BookingsService.Application.Interfaces.Bookings;
 using BookingsService.Domain.Enums;
 using BookingsService.Domain.Models;
@@ -7,15 +6,12 @@ using BookingsService.Domain.SystemExceptions;
 
 namespace BookingsService.Application.Services;
 
-public sealed class BookingService(IBookingRepository bookings, IUsersClient users) : IBookingService
+public sealed class BookingService(IBookingRepository bookings) : IBookingService
 {
     private const int ActiveBookingLimit = 10;
 
     public async Task<BookingResponseDto> CreateBookingAsync(Guid eventId, Guid userId, CancellationToken ct)
     {
-        if (!await users.ExistsAsync(userId, ct))
-            throw new UnauthenticatedException();
-
         var booking = Booking.Create(eventId, userId);
         await bookings.AddAsync(booking, ActiveBookingLimit, ct);
         return BookingResponseDto.FromEntity(booking);

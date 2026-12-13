@@ -1,4 +1,3 @@
-using BookingsService.Application.Interfaces;
 using BookingsService.Application.Interfaces.Bookings;
 using BookingsService.Application.Services;
 using BookingsService.Domain.Enums;
@@ -11,26 +10,14 @@ namespace Services.UnitTests.Bookings;
 public sealed class BookingServiceTests
 {
     private readonly Mock<IBookingRepository> _bookings = new(MockBehavior.Strict);
-    private readonly Mock<IUsersClient> _users = new(MockBehavior.Strict);
     private readonly Guid _eventId = Guid.NewGuid();
     private readonly Guid _userId = Guid.NewGuid();
-    private BookingService Service => new(_bookings.Object, _users.Object);
-
-    [Fact]
-    public async Task CreateBookingAsync_MissingUserDoesNotWriteBooking()
-    {
-        _users.Setup(users => users.ExistsAsync(_userId, CancellationToken.None)).ReturnsAsync(false);
-
-        await Assert.ThrowsAsync<UnauthenticatedException>(() => Service.CreateBookingAsync(_eventId, _userId, CancellationToken.None));
-
-        _bookings.VerifyNoOtherCalls();
-    }
+    private BookingService Service => new(_bookings.Object);
 
     [Fact]
     public async Task CreateBookingAsync_StoresPendingBookingWithTheUserQuota()
     {
         Booking? storedBooking = null;
-        _users.Setup(users => users.ExistsAsync(_userId, CancellationToken.None)).ReturnsAsync(true);
         _bookings.Setup(repo => repo.AddAsync(It.IsAny<Booking>(), 10, CancellationToken.None))
             .Callback((Booking booking, int _, CancellationToken _) => storedBooking = booking)
             .Returns(Task.CompletedTask);

@@ -4,7 +4,6 @@ using BookingsService.Infrastructure.BackgroundServices;
 using BookingsService.Infrastructure.DataAccess;
 using BookingsService.Infrastructure.Messaging;
 using BookingsService.Infrastructure.Repositories;
-using BookingsService.Presentation.Configuration;
 using BookingsService.Presentation.Exceptions;
 using BookingsService.Presentation.OpenApi;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -33,13 +32,13 @@ builder.Services.AddSwaggerGen(options =>
 });
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
+builder.Services.AddHealthChecks();
 
 builder.Services.AddDbContext<BookingsDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Database")));
 builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<BookingService>();
 builder.Services.AddScoped<IBookingService>(provider => provider.GetRequiredService<BookingService>());
-builder.Services.AddUsersClient(builder.Configuration);
 builder.Services.AddOptions<KafkaProducerOptions>()
     .BindConfiguration("Kafka")
     .Validate(options => !string.IsNullOrWhiteSpace(options.BootstrapServers), "Kafka:BootstrapServers is required.")
@@ -79,13 +78,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
-_ = ServiceClients.ReadUsersAddress(app.Configuration);
 if (string.IsNullOrWhiteSpace(app.Configuration.GetConnectionString("Database")))
     throw new InvalidOperationException(
         $"ConnectionStrings:Database is required. The current environment is {app.Environment.EnvironmentName}. " +
         "For local development, set the connection string in this project's User Secrets and use its launch profile.");
-if (Encoding.UTF8.GetByteCount(app.Configuration["InternalApi:Key"] ?? string.Empty) < 32)
-    throw new InvalidOperationException("InternalApi:Key must contain at least 32 UTF-8 bytes.");
 if (Encoding.UTF8.GetByteCount(app.Configuration["Jwt:Secret"] ?? string.Empty) < 32 ||
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Issuer"]) ||
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Audience"]))
@@ -107,6 +103,7 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapHealthChecks("/health");
 app.Run();
 
 public partial class Program { }

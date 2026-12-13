@@ -30,9 +30,7 @@ namespace BookingsService.Presentation.Controllers
         [ProducesResponseType(typeof(BookingResponseDto), StatusCodes.Status202Accepted)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-        [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status409Conflict)]
-        [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
         public async Task<IActionResult> CreateBooking(Guid eventId, CancellationToken cancellationToken)
         {
             var booking = await bookingService.CreateBookingAsync(eventId, CurrentUserId, cancellationToken);
