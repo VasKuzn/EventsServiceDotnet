@@ -1,3 +1,4 @@
+using EventsService.Application.Interfaces.Auth;
 using EventsService.Domain.Enums;
 using EventsService.Domain.Models;
 using EventsService.Infrastructure.Security;
@@ -12,15 +13,27 @@ namespace EventsService.Tests;
 public sealed class SecurityTests
 {
     [Fact]
-    public void PasswordHasher_ComputesSha256AndVerifiesMatchingPassword()
+    public void PasswordHasher_SaltsEachHashAndVerifiesMatchingPassword()
     {
-        var hasher = new Sha256PasswordHasher();
+        var hasher = new IdentityPasswordHasher();
         var hash = hasher.Hash("abc");
+        var secondHash = hasher.Hash("abc");
 
-        Assert.Equal("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", hash);
-        Assert.True(hasher.Verify("abc", hash));
-        Assert.False(hasher.Verify("abcd", hash));
-        Assert.False(hasher.Verify("abc", "!"));
+        Assert.NotEqual(hash, secondHash);
+        Assert.Equal(PasswordVerification.Success, hasher.Verify("abc", hash));
+        Assert.Equal(PasswordVerification.Success, hasher.Verify("abc", secondHash));
+        Assert.Equal(PasswordVerification.Failed, hasher.Verify("abcd", hash));
+        Assert.Equal(PasswordVerification.Failed, hasher.Verify("abc", "!"));
+    }
+
+    [Fact]
+    public void PasswordHasher_RequestsRehashOnlyForMatchingLegacyPassword()
+    {
+        var hasher = new IdentityPasswordHasher();
+        const string hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+
+        Assert.Equal(PasswordVerification.SuccessRehashNeeded, hasher.Verify("abc", hash));
+        Assert.Equal(PasswordVerification.Failed, hasher.Verify("abcd", hash));
     }
 
     [Theory]

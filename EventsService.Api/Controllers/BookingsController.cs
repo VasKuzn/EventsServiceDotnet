@@ -14,14 +14,16 @@ namespace EventsService.Api.Controllers
     public sealed class BookingsController(IBookingService bookingService) : ControllerBase
     {
         private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(JwtRegisteredClaimNames.Sub)!);
+        private UserRole CurrentUserRole => User.IsInRole(nameof(UserRole.Admin)) ? UserRole.Admin : UserRole.User;
 
         [HttpGet("{bookingId}")]
         [ProducesResponseType(typeof(BookingResponseDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<IActionResult> GetBookingById(Guid bookingId, CancellationToken cancellationToken)
         {
-            var booking = await bookingService.GetBookingByIdAsync(bookingId, CurrentUserId, cancellationToken);
+            var booking = await bookingService.GetBookingByIdAsync(bookingId, CurrentUserId, CurrentUserRole, cancellationToken);
             return Ok(booking);
         }
         [HttpPost("/events/{eventId}/book")]
@@ -47,8 +49,7 @@ namespace EventsService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status409Conflict)]
         public async Task<IActionResult> CancelBooking(Guid bookingId, CancellationToken cancellationToken)
         {
-            var role = User.IsInRole(nameof(UserRole.Admin)) ? UserRole.Admin : UserRole.User;
-            await bookingService.CancelBookingAsync(bookingId, CurrentUserId, role, cancellationToken);
+            await bookingService.CancelBookingAsync(bookingId, CurrentUserId, CurrentUserRole, cancellationToken);
             return NoContent();
         }
     }

@@ -30,7 +30,7 @@ namespace EventsService.Infrastructure.Extensions
             services.AddScoped<IBookingRepository, BookingRepository>();
             services.AddScoped<IUserRepository, UserRepository>();
             services.AddScoped<IEventSeatReleaser, EventSeatReleaser>();
-            services.AddSingleton<IPasswordHasher, Sha256PasswordHasher>();
+            services.AddSingleton<IPasswordHasher, IdentityPasswordHasher>();
             services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();
             return services;
         }

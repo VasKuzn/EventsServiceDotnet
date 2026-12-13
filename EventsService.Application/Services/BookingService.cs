@@ -16,24 +16,23 @@ namespace EventsService.Application.Services
             return BookingResponseDto.FromEntity(booking);
         }
 
-        public async Task<BookingResponseDto> GetBookingByIdAsync(Guid bookingId, Guid userId, CancellationToken ct)
+        public async Task<BookingResponseDto> GetBookingByIdAsync(Guid bookingId, Guid userId, UserRole role, CancellationToken ct)
         {
             if (userId == Guid.Empty)
                 throw new ForbiddenException();
 
-            var booking = await bookingRepository.GetBookingAsync(bookingId, ct);
+            var booking = await bookingRepository.GetBookingAsync(bookingId, ct)
+                ?? throw new NotFoundException($"Booking with ID {bookingId} not found.");
 
-            return booking is null
-                ? throw new NotFoundException($"Booking with ID {bookingId} not found.")
-                : BookingResponseDto.FromEntity(booking);
+            EnsureBookingAccess(booking, userId, role);
+            return BookingResponseDto.FromEntity(booking);
         }
 
         public Task CancelBookingAsync(Guid bookingId, Guid userId, UserRole role, CancellationToken ct)
         {
             return bookingRepository.CancelBookingAndReleaseSeatAsync(bookingId, booking =>
             {
-                if (booking.UserId != userId && role != UserRole.Admin)
-                    throw new ForbiddenException();
+                EnsureBookingAccess(booking, userId, role);
 
                 if (booking.Status == BookingStatus.Cancelled)
                     return false;
@@ -41,6 +40,12 @@ namespace EventsService.Application.Services
                 booking.Cancel(DateTime.UtcNow);
                 return true;
             }, ct);
+        }
+
+        private static void EnsureBookingAccess(Booking booking, Guid userId, UserRole role)
+        {
+            if (booking.UserId != userId && role != UserRole.Admin)
+                throw new ForbiddenException();
         }
 
         private static void ValidateBooking(Event bookedEvent, int activeBookingCount)

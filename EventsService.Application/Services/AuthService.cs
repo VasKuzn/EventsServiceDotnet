@@ -20,8 +20,15 @@ namespace EventsService.Application.Services
         public async Task<TokenResponseDto> LoginAsync(LoginDto credentials, CancellationToken ct)
         {
             var user = await userRepository.FindByLoginAsync(credentials.Login, ct);
-            if (user is null || !passwordHasher.Verify(credentials.Password, user.PasswordHash))
+            if (user is null)
                 throw new ValidationException("Invalid login or password.");
+
+            var verification = passwordHasher.Verify(credentials.Password, user.PasswordHash);
+            if (verification == PasswordVerification.Failed)
+                throw new ValidationException("Invalid login or password.");
+
+            if (verification == PasswordVerification.SuccessRehashNeeded)
+                await userRepository.UpdatePasswordHashAsync(user.Id, user.PasswordHash, passwordHasher.Hash(credentials.Password), ct);
 
             return new TokenResponseDto(tokenGenerator.Generate(user));
         }

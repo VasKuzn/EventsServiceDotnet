@@ -13,6 +13,12 @@ namespace EventsService.Infrastructure.Repositories
             return dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Login == login, ct);
         }
 
+        public Task UpdatePasswordHashAsync(Guid userId, string currentHash, string newHash, CancellationToken ct)
+        {
+            return dbContext.Users.Where(user => user.Id == userId && user.PasswordHash == currentHash)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.PasswordHash, newHash), ct);
+        }
+
         public async Task<bool> TryCreateAsync(User user, CancellationToken ct)
         {
             var entry = dbContext.Users.Add(user);

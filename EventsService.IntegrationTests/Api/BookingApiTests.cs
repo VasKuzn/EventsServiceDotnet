@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using EventsService.Domain.Enums;
+using EventsService.Domain.Models;
 using EventsService.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -49,6 +51,29 @@ public sealed class BookingApiTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task Login_UpgradesLegacyPasswordHashOnlyAfterSuccessfulVerification()
+    {
+        var legacyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TestPassword)));
+        var user = User.Create("legacy-user", legacyHash);
+        await SeedAsync(user);
+        await using var app = CreateApi();
+        using var client = app.CreateClient();
+        await using var context = CreateContext();
+
+        var wrongPassword = await client.PostAsJsonAsync("/auth/login", new { login = user.Login, password = "wrong" });
+        Assert.Equal(HttpStatusCode.BadRequest, wrongPassword.StatusCode);
+        var storedHash = context.Users.Where(item => item.Id == user.Id).Select(item => item.PasswordHash);
+        Assert.Equal(legacyHash, await storedHash.SingleAsync());
+
+        var credentials = new { login = user.Login, password = TestPassword };
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/auth/login", credentials)).StatusCode);
+        var upgradedHash = await storedHash.SingleAsync();
+        Assert.NotEqual(legacyHash, upgradedHash);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/auth/login", credentials)).StatusCode);
+        Assert.Equal(upgradedHash, await storedHash.SingleAsync());
+    }
+
+    [Fact]
     public async Task EventManagement_RequiresAdminAndSwaggerShowsBearerSecurity()
     {
         await using var app = CreateApi();
@@ -82,7 +107,7 @@ public sealed class BookingApiTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
-    public async Task Bookings_PersistTokenOwner_AndOnlyOwnerOrAdminCanCancel()
+    public async Task Bookings_PersistTokenOwner_AndOnlyOwnerOrAdminCanReadOrCancel()
     {
         var eventEntity = TestData.CreateEvent(totalSeats: 2);
         await SeedAsync(eventEntity);
@@ -101,15 +126,19 @@ public sealed class BookingApiTests(PostgresFixture fixture) : DatabaseTestBase(
         Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
         var firstLocation = first.Headers.Location;
         var booking = await first.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(nameof(BookingStatus.Pending), booking.GetProperty("status").GetString());
         await using var context = CreateContext();
         var userId = await context.Users.Where(user => user.Login == "owner").Select(user => user.Id).SingleAsync();
         Assert.Equal(userId, booking.GetProperty("userId").GetGuid());
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(firstLocation)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.DeleteAsync(firstLocation)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(firstLocation)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await stranger.GetAsync(firstLocation)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync(firstLocation)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await stranger.GetAsync(firstLocation)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await stranger.DeleteAsync(firstLocation)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await owner.DeleteAsync($"/bookings/{Guid.NewGuid()}")).StatusCode);
+        var missingBooking = $"/bookings/{Guid.NewGuid()}";
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(missingBooking)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.DeleteAsync(missingBooking)).StatusCode);
 
         var second = await owner.PostAsync(bookPath, null);
         Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
@@ -117,8 +146,30 @@ public sealed class BookingApiTests(PostgresFixture fixture) : DatabaseTestBase(
         var cancellations = await Task.WhenAll(owner.DeleteAsync(firstLocation), admin.DeleteAsync(firstLocation),
             admin.DeleteAsync(second.Headers.Location));
         Assert.All(cancellations, response => Assert.Equal(HttpStatusCode.NoContent, response.StatusCode));
+        var cancelled = await owner.GetFromJsonAsync<JsonElement>(firstLocation);
+        Assert.Equal(nameof(BookingStatus.Cancelled), cancelled.GetProperty("status").GetString());
         Assert.Equal(3, await context.Events.Where(item => item.Id == eventEntity.Id).Select(item => item.AvailableSeats).SingleAsync());
         Assert.Equal(2, await context.Bookings.CountAsync(item => item.UserId == userId && item.Status == BookingStatus.Cancelled));
+    }
+
+    [Fact]
+    public async Task CreateBooking_RejectsValidTokenForDeletedUserWithoutReservingSeat()
+    {
+        var eventEntity = TestData.CreateEvent(totalSeats: 2);
+        await SeedAsync(eventEntity);
+        await using var app = CreateApi();
+        using var client = app.CreateClient();
+        const string login = "deleted-user";
+        await SignInAsync(client, login);
+
+        await using var context = CreateContext();
+        Assert.Equal(1, await context.Users.Where(user => user.Login == login).ExecuteDeleteAsync());
+
+        var response = await client.PostAsync($"/events/{eventEntity.Id}/book", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains(response.Headers.WwwAuthenticate, challenge => challenge.Scheme == "Bearer");
+        Assert.Empty(await context.Bookings.ToListAsync());
+        Assert.Equal(2, await context.Events.Where(item => item.Id == eventEntity.Id).Select(item => item.AvailableSeats).SingleAsync());
     }
 
     [Fact]

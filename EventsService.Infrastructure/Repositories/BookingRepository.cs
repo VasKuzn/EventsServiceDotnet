@@ -26,7 +26,17 @@ namespace EventsService.Infrastructure.Repositories
                 : null;
 
             if (transaction is not null)
-                await dbContext.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM users WHERE id = {userId} FOR NO KEY UPDATE", ct);
+            {
+                var matchingUsers = await dbContext.Database
+                    .SqlQuery<Guid>($"SELECT id FROM users WHERE id = {userId} FOR NO KEY UPDATE")
+                    .ToListAsync(ct);
+                if (matchingUsers.Count == 0)
+                    throw new UnauthenticatedException();
+            }
+            else if (!await dbContext.Users.AnyAsync(user => user.Id == userId, ct))
+            {
+                throw new UnauthenticatedException();
+            }
 
             while (true)
             {
