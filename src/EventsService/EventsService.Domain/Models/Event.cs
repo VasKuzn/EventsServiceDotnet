@@ -71,6 +71,7 @@ namespace EventsService.Domain.Models
         }
         public bool TryReserveSeats(int count = 1)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
             if (AvailableSeats < count)
             {
                 return false;
@@ -78,18 +79,19 @@ namespace EventsService.Domain.Models
             AvailableSeats -= count;
             return true;
         }
-        public void ReserveSeat(DateTime utcNow)
+        public void ReserveSeats(DateTime utcNow, int count = 1)
         {
             if (StartAt <= utcNow)
                 throw new EventAlreadyStartedException();
 
-            if (!TryReserveSeats())
+            if (!TryReserveSeats(count))
                 throw new NoAvailableSeatsException();
         }
 
         public void ReleaseSeats(int count = 1)
         {
-            if (AvailableSeats + count > TotalSeats)
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+            if (count > TotalSeats - AvailableSeats)
             {
                 throw new ValidationException("Попытка высвободить мест больше, чем мест всего", nameof(AvailableSeats));
             }

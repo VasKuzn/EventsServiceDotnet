@@ -17,10 +17,6 @@ namespace BookingsService.Domain.Models
 
         public DateTime? ProcessedAt { get; private set; }
 
-        public SeatReservationOutcome? ReservationFailure { get; private set; }
-
-        public bool ReleasePending { get; private set; }
-
         private Booking(Guid id, Guid eventId, Guid userId, BookingStatus status, DateTime createdAt, DateTime? processedat)
         {
             Id = id;
@@ -46,14 +42,13 @@ namespace BookingsService.Domain.Models
             ProcessedAt = processedAt;
         }
 
-        public void Reject(DateTime processedAt, SeatReservationOutcome failure)
+        public void Reject(DateTime processedAt)
         {
             if (Status != BookingStatus.Pending)
                 throw new BookingStateException($"Cannot reject booking {Id} in status {Status}.");
 
             Status = BookingStatus.Rejected;
             ProcessedAt = processedAt;
-            ReservationFailure = failure;
         }
 
         public void Cancel(DateTime processedAt)
@@ -63,9 +58,7 @@ namespace BookingsService.Domain.Models
 
             Status = BookingStatus.Cancelled;
             ProcessedAt = processedAt;
-            ReleasePending = true;
         }
 
-        public void MarkSeatReleased() => ReleasePending = false;
     }
 }

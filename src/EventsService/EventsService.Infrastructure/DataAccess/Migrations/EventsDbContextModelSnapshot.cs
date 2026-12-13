@@ -80,6 +80,12 @@ namespace EventsService.Infrastructure.DataAccess.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_released");
 
+                    b.Property<int>("SeatCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("seat_count");
+
                     b.HasKey("EventId", "BookingId");
 
                     b.ToTable("seat_reservations", (string)null);

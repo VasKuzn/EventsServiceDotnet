@@ -4,9 +4,9 @@ namespace BookingsService.Application.Interfaces.Bookings;
 
 public interface IBookingRepository
 {
-    Task AddAsync(Booking booking, Func<IReadOnlyList<Guid>, Task> validateQuota, CancellationToken ct);
+    Task AddAsync(Booking booking, int activeBookingLimit, CancellationToken ct);
     Task<Booking?> GetAsync(Guid bookingId, CancellationToken ct);
-    Task<Booking?> ChangeAsync(Guid bookingId, Func<Booking, Task> change, CancellationToken ct);
-    Task DeleteRejectedAsync(Guid bookingId, CancellationToken ct);
-    Task<IReadOnlyList<Guid>> GetWorkIdsAsync(DateTime confirmBefore, CancellationToken ct);
+    // Status changes and their outgoing notifications are committed together.
+    Task<Booking?> ChangeAsync(Guid bookingId, Action<Booking> change, CancellationToken ct);
+    Task<IReadOnlyList<Guid>> GetPendingIdsAsync(DateTime confirmBefore, CancellationToken ct);
 }

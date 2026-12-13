@@ -8,7 +8,8 @@ namespace EventsService.Infrastructure.Repositories
 {
     public sealed class EventRepository(EventsDbContext dbContext) : IEventRepository
     {
-        public async Task<bool> ReserveSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct)
+        public async Task<bool> ReserveSeatsAsync(
+            Guid eventId, Guid bookingId, int seatCount, DateTime confirmedAtUtc, CancellationToken ct)
         {
             await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
             var bookedEvent = await GetForUpdateAsync(eventId, ct)
@@ -17,37 +18,38 @@ namespace EventsService.Infrastructure.Repositories
             if (reservation is not null)
                 return !reservation.IsReleased;
 
-            bookedEvent.ReserveSeat(DateTime.UtcNow);
-            dbContext.SeatReservations.Add(new SeatReservation(eventId, bookingId, isReleased: false));
+            bookedEvent.ReserveSeats(confirmedAtUtc, seatCount);
+            dbContext.SeatReservations.Add(new SeatReservation(eventId, bookingId, isReleased: false, seatCount));
             await dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return true;
         }
 
-        public async Task ReleaseSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct)
+        public async Task<bool> ReleaseSeatsAsync(Guid eventId, Guid bookingId, CancellationToken ct)
         {
             await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
             var bookedEvent = await GetForUpdateAsync(eventId, ct);
             if (bookedEvent is null)
-                return;
+                return false;
 
             var reservation = await dbContext.SeatReservations.FindAsync([eventId, bookingId], ct);
             if (reservation is { IsReleased: true })
-                return;
+                return true;
 
             if (reservation is null)
             {
-                // A cancellation can arrive before an earlier timed-out reservation request.
-                dbContext.SeatReservations.Add(new SeatReservation(eventId, bookingId, isReleased: true));
+                // The cancellation topic can be consumed before the confirmation topic.
+                dbContext.SeatReservations.Add(new SeatReservation(eventId, bookingId, isReleased: true, seatCount: 1));
             }
             else
             {
-                bookedEvent.ReleaseSeats();
+                bookedEvent.ReleaseSeats(reservation.SeatCount);
                 reservation.Release();
             }
 
             await dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            return true;
         }
 
         public async Task<Event> CreateEventAsync(Event eventEntity, CancellationToken ct)

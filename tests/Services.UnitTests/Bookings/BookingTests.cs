@@ -33,28 +33,26 @@ public sealed class BookingTests
         Assert.Equal(BookingStatus.Confirmed, booking.Status);
         Assert.Equal(processedAt, booking.ProcessedAt);
         Assert.Throws<BookingStateException>(() => booking.Confirm(processedAt));
-        Assert.Throws<BookingStateException>(() => booking.Reject(processedAt, SeatReservationOutcome.NoSeats));
+        Assert.Throws<BookingStateException>(() => booking.Reject(processedAt));
     }
 
     [Fact]
-    public void Reject_RecordsReasonAndTime_AndDisallowsCancellation()
+    public void Reject_RecordsTimeAndDisallowsCancellation()
     {
         var booking = Booking.Create(Guid.NewGuid(), Guid.NewGuid());
         var processedAt = booking.CreatedAt.AddSeconds(1);
 
-        booking.Reject(processedAt, SeatReservationOutcome.EventMissing);
+        booking.Reject(processedAt);
 
         Assert.Equal(BookingStatus.Rejected, booking.Status);
         Assert.Equal(processedAt, booking.ProcessedAt);
-        Assert.Equal(SeatReservationOutcome.EventMissing, booking.ReservationFailure);
-        Assert.False(booking.ReleasePending);
         Assert.Throws<BookingStateException>(() => booking.Cancel(processedAt));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Cancel_ActiveBooking_RecordsPendingRelease(bool confirmed)
+    public void Cancel_ActiveBooking_RecordsTimeAndDisallowsRepeat(bool confirmed)
     {
         var booking = Booking.Create(Guid.NewGuid(), Guid.NewGuid());
         if (confirmed)
@@ -65,12 +63,6 @@ public sealed class BookingTests
 
         Assert.Equal(BookingStatus.Cancelled, booking.Status);
         Assert.Equal(cancelledAt, booking.ProcessedAt);
-        Assert.True(booking.ReleasePending);
         Assert.Throws<BookingStateException>(() => booking.Cancel(cancelledAt));
-
-        booking.MarkSeatReleased();
-
-        Assert.False(booking.ReleasePending);
-        Assert.Equal(BookingStatus.Cancelled, booking.Status);
     }
 }

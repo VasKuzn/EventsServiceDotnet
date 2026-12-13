@@ -15,11 +15,10 @@ internal sealed class GlobalExceptionHandler(
     {
         var status = exception switch
         {
-            EventAlreadyStartedException => StatusCodes.Status400BadRequest,
             UnauthenticatedException => StatusCodes.Status401Unauthorized,
             ForbiddenException => StatusCodes.Status403Forbidden,
             NotFoundException => StatusCodes.Status404NotFound,
-            NoAvailableSeatsException or BookingStateException or ActiveBookingLimitExceededException => StatusCodes.Status409Conflict,
+            BookingStateException or ActiveBookingLimitExceededException => StatusCodes.Status409Conflict,
             DependencyUnavailableException => StatusCodes.Status503ServiceUnavailable,
             _ => StatusCodes.Status500InternalServerError
         };

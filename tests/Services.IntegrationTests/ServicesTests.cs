@@ -1,3 +1,5 @@
+using Confluent.Kafka;
+using EventsService.Contracts;
 using Npgsql;
 using System.Net;
 using System.Net.Http.Headers;
@@ -26,8 +28,9 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
         var bookingPath = created.Headers.Location!.AbsolutePath;
         var booking = await created.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Pending", booking.GetProperty("status").GetString());
-        Assert.Equal(0, await AvailableSeatsAsync(events, eventId));
         await WaitForStatusAsync(bookings, bookingPath, "Confirmed");
+        await WaitForSeatsAsync(events, eventId, 0);
+        Assert.Equal(eventId.ToString("D"), ReadConfirmation(booking.GetProperty("id").GetGuid()).Message.Key);
 
         Assert.Equal(HttpStatusCode.Forbidden, (await stranger.GetAsync(bookingPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await stranger.DeleteAsync(bookingPath)).StatusCode);
@@ -35,16 +38,16 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
 
         var cancellations = await Task.WhenAll(bookings.DeleteAsync(bookingPath), admin.DeleteAsync(bookingPath));
         Assert.All(cancellations, response => Assert.Equal(HttpStatusCode.NoContent, response.StatusCode));
-        Assert.Equal(1, await AvailableSeatsAsync(events, eventId));
         await WaitForStatusAsync(bookings, bookingPath, "Cancelled");
+        await WaitForSeatsAsync(events, eventId, 1);
 
         Assert.Equal(new[] { "users" }, await TablesAsync(fixture.UsersConnection));
         Assert.Equal(new[] { "events", "seat_reservations" }, await TablesAsync(fixture.EventsConnection));
-        Assert.Equal(new[] { "bookings" }, await TablesAsync(fixture.BookingsConnection));
+        Assert.Equal(new[] { "booking_outbox", "bookings" }, await TablesAsync(fixture.BookingsConnection));
     }
 
     [Fact]
-    public async Task ConcurrentBookings_RespectCapacity_AndMissingOwnerReturnsUnauthorized()
+    public async Task ConcurrentBookings_UseAvailableSeats_AndMissingOwnerReturnsUnauthorized()
     {
         var adminToken = await RegisterAsync("Admin");
         var ownerToken = await RegisterAsync();
@@ -70,28 +73,62 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(index => (index % 2 == 0 ? owner : admin).PostAsync(path, null)));
-        Assert.Equal(2, responses.Count(response => response.StatusCode == HttpStatusCode.Accepted));
-        Assert.Equal(6, responses.Count(response => response.StatusCode == HttpStatusCode.Conflict));
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.Accepted, response.StatusCode));
+        await WaitForSeatsAsync(events, eventId, 0);
+        foreach (var response in responses)
+            await WaitForStatusAsync(admin, response.Headers.Location!.AbsolutePath, "Confirmed");
         Assert.Equal(0, await AvailableSeatsAsync(events, eventId));
-        Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsync($"/events/{Guid.NewGuid()}/book", null)).StatusCode);
     }
 
     [Fact]
-    public async Task InternalReservation_RequiresServiceKey_AndReleasePreventsLateReservation()
+    public async Task Consumer_SkipsMalformedMissingAndSoldOutMessages_AndAppliesEachBookingOnce()
     {
         using var events = Authorize(fixture.Events(), await RegisterAsync("Admin"));
-        var eventId = await CreateEventAsync(events, 1);
-        var reservationPath = $"/internal/events/{eventId}/reservations/{Guid.NewGuid()}";
-        Assert.Equal(HttpStatusCode.Unauthorized, (await events.PutAsync(reservationPath, null)).StatusCode);
+        var eventId = await CreateEventAsync(events, 4);
+        using var producer = new ProducerBuilder<string, string>(new ProducerConfig
+        {
+            BootstrapServers = fixture.KafkaBootstrapServers,
+            MessageTimeoutMs = 10_000
+        }).Build();
+        var firstBooking = new BookingConfirmed(Guid.NewGuid(), eventId, Guid.NewGuid(), 2, DateTimeOffset.UtcNow);
+        var secondBooking = firstBooking with { BookingId = Guid.NewGuid(), SeatCount = 1 };
+        var cancelledBeforeConfirmation = secondBooking with { BookingId = Guid.NewGuid() };
 
-        events.DefaultRequestHeaders.Add("X-Internal-Key", fixture.InternalKey);
-        Assert.Equal(HttpStatusCode.NoContent, (await events.DeleteAsync(reservationPath)).StatusCode);
-        Assert.Equal(HttpStatusCode.Gone, (await events.PutAsync(reservationPath, null)).StatusCode);
-        Assert.Equal(1, await AvailableSeatsAsync(events, eventId));
+        await producer.ProduceAsync(BookingTopics.BookingConfirmed, new Message<string, string>
+        {
+            Key = eventId.ToString("D"),
+            Value = "{ malformed"
+        });
+        await ConfirmAsync(firstBooking with { BookingId = Guid.NewGuid(), EventId = Guid.NewGuid() });
+        await ConfirmAsync(firstBooking with { BookingId = Guid.NewGuid(), SeatCount = 5 });
+        await ConfirmAsync(firstBooking);
+        await ConfirmAsync(firstBooking);
+        await ConfirmAsync(secondBooking);
+        await WaitForSeatsAsync(events, eventId, 1);
+
+        await CancelAsync(firstBooking);
+        await CancelAsync(firstBooking);
+        await CancelAsync(cancelledBeforeConfirmation);
+        await WaitForSeatsAsync(events, eventId, 3);
+        await WaitUntilAsync(ct => CancellationRecordedAsync(cancelledBeforeConfirmation.BookingId, ct));
+
+        await ConfirmAsync(cancelledBeforeConfirmation);
+        await ConfirmAsync(secondBooking with { BookingId = Guid.NewGuid() });
+        await WaitForSeatsAsync(events, eventId, 2);
+
+        Task ConfirmAsync(BookingConfirmed notification) => producer.ProduceAsync(BookingTopics.BookingConfirmed,
+            new Message<string, string> { Key = eventId.ToString("D"), Value = JsonSerializer.Serialize(notification) });
+
+        Task CancelAsync(BookingConfirmed notification) => producer.ProduceAsync(BookingTopics.BookingCancelled,
+            new Message<string, string>
+            {
+                Key = eventId.ToString("D"),
+                Value = JsonSerializer.Serialize(new BookingCancelled(notification.BookingId, notification.EventId))
+            });
     }
 
     [Fact]
-    public async Task ConcurrentBookings_RespectUserQuota_AndDeletedEventsFreeQuota()
+    public async Task ConcurrentBookings_RespectUserQuota_AndOwnerCanCancelAfterEventDeletion()
     {
         using var events = Authorize(fixture.Events(), await RegisterAsync("Admin"));
         using var bookings = Authorize(fixture.Bookings(), await RegisterAsync());
@@ -101,60 +138,63 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
             .Select(_ => bookings.PostAsync($"/events/{eventId}/book", null)));
         Assert.Equal(10, responses.Count(response => response.StatusCode == HttpStatusCode.Accepted));
         Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Conflict);
-        Assert.Equal(2, await AvailableSeatsAsync(events, eventId));
+        await WaitForSeatsAsync(events, eventId, 2);
 
         var bookingPath = responses.First(response => response.IsSuccessStatusCode).Headers.Location!.AbsolutePath;
         using var deletion = await events.DeleteAsync($"/events/{eventId}");
         Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
         using var obsoleteBooking = await bookings.GetAsync(bookingPath);
-        Assert.Equal(HttpStatusCode.NotFound, obsoleteBooking.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, obsoleteBooking.StatusCode);
+        using var cancelled = await bookings.DeleteAsync(bookingPath);
+        Assert.Equal(HttpStatusCode.NoContent, cancelled.StatusCode);
         var newEvent = await CreateEventAsync(events, 1);
         using var accepted = await bookings.PostAsync($"/events/{newEvent}/book", null);
         Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
     }
 
     [Fact]
-    public async Task BookingWorker_RetriesReservationsAndReleasesAfterEventsRecovers()
+    public async Task Outbox_PersistsStatusBeforePublishingAndRetriesDelivery()
     {
         using var events = Authorize(fixture.Events(), await RegisterAsync("Admin"));
         using var bookings = Authorize(fixture.Bookings(), await RegisterAsync());
         var eventId = await CreateEventAsync(events, 1);
         string bookingPath;
+        Guid bookingId;
 
         try
         {
-            fixture.EventsInternalApiUnavailable = true;
+            fixture.PausePublishing = true;
             using var created = await bookings.PostAsync($"/events/{eventId}/book", null);
             Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
             bookingPath = created.Headers.Location!.AbsolutePath;
+            bookingId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            await WaitForStatusAsync(bookings, bookingPath, "Confirmed");
+            Assert.True(await HasUnpublishedMessageAsync(bookingId, "Confirmed", CancellationToken.None));
             Assert.Equal(1, await AvailableSeatsAsync(events, eventId));
         }
         finally
         {
-            fixture.EventsInternalApiUnavailable = false;
+            fixture.PausePublishing = false;
         }
 
-        await WaitForStatusAsync(bookings, bookingPath, "Confirmed");
-        Assert.Equal(0, await AvailableSeatsAsync(events, eventId));
+        await WaitForSeatsAsync(events, eventId, 0);
 
         try
         {
-            fixture.EventsInternalApiUnavailable = true;
+            fixture.PausePublishing = true;
             using var cancellation = await bookings.DeleteAsync(bookingPath);
             Assert.Equal(HttpStatusCode.NoContent, cancellation.StatusCode);
+            await WaitForStatusAsync(bookings, bookingPath, "Cancelled");
+            Assert.True(await HasUnpublishedMessageAsync(bookingId, "Cancelled", CancellationToken.None));
             Assert.Equal(0, await AvailableSeatsAsync(events, eventId));
         }
         finally
         {
-            fixture.EventsInternalApiUnavailable = false;
+            fixture.PausePublishing = false;
         }
 
-        await WaitUntilAsync(async ct =>
-        {
-            var snapshot = await events.GetFromJsonAsync<JsonElement>($"/events/{eventId}", ct);
-            return snapshot.GetProperty("availableSeats").GetInt32() == 1;
-        });
-        await WaitForStatusAsync(bookings, bookingPath, "Cancelled");
+        await WaitForSeatsAsync(events, eventId, 1);
+        await WaitUntilAsync(async ct => !await HasUnpublishedMessageAsync(bookingId, "Cancelled", ct));
     }
 
     private async Task<string> RegisterAsync(string role = "User", string? login = null)
@@ -187,6 +227,67 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
 
     private static async Task<int> AvailableSeatsAsync(HttpClient client, Guid id) =>
         (await client.GetFromJsonAsync<JsonElement>($"/events/{id}")).GetProperty("availableSeats").GetInt32();
+
+    private static Task WaitForSeatsAsync(HttpClient client, Guid id, int expected) =>
+        WaitUntilAsync(async ct =>
+        {
+            var snapshot = await client.GetFromJsonAsync<JsonElement>($"/events/{id}", ct);
+            return snapshot.GetProperty("availableSeats").GetInt32() == expected;
+        });
+
+    private ConsumeResult<string, string> ReadConfirmation(Guid bookingId)
+    {
+        using var consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
+        {
+            BootstrapServers = fixture.KafkaBootstrapServers,
+            GroupId = $"test-key-{Guid.NewGuid():N}",
+            AutoOffsetReset = AutoOffsetReset.Earliest,
+            EnableAutoCommit = false
+        }).Build();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        consumer.Subscribe(BookingTopics.BookingConfirmed);
+        try
+        {
+            while (true)
+            {
+                var record = consumer.Consume(deadline.Token);
+                try
+                {
+                    if (JsonSerializer.Deserialize<BookingConfirmed>(record.Message.Value)?.BookingId == bookingId)
+                        return record;
+                }
+                catch (JsonException)
+                {
+                    // This test group can also read malformed messages from other tests.
+                }
+            }
+        }
+        finally
+        {
+            consumer.Close();
+        }
+    }
+
+    private Task<bool> CancellationRecordedAsync(Guid bookingId, CancellationToken ct) =>
+        HasRowAsync(fixture.EventsConnection,
+            "SELECT EXISTS (SELECT 1 FROM seat_reservations WHERE booking_id = $1 AND is_released)",
+            [bookingId], ct);
+
+    private Task<bool> HasUnpublishedMessageAsync(Guid bookingId, string status, CancellationToken ct) =>
+        HasRowAsync(fixture.BookingsConnection,
+            "SELECT EXISTS (SELECT 1 FROM booking_outbox WHERE booking_id = $1 AND status = $2)",
+            [bookingId, status], ct);
+
+    private static async Task<bool> HasRowAsync(string database, string sql, object[] parameters, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync(ct);
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var value in parameters)
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     private static Task WaitForStatusAsync(HttpClient client, string path, string expected) =>
         WaitUntilAsync(async ct =>

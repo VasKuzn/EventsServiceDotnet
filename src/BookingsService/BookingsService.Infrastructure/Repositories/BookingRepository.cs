@@ -1,6 +1,7 @@
 using BookingsService.Application.Interfaces.Bookings;
 using BookingsService.Domain.Enums;
 using BookingsService.Domain.Models;
+using BookingsService.Domain.SystemExceptions;
 using BookingsService.Infrastructure.DataAccess;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,18 +9,16 @@ namespace BookingsService.Infrastructure.Repositories;
 
 public sealed class BookingRepository(BookingsDbContext dbContext) : IBookingRepository
 {
-    public async Task AddAsync(Booking booking, Func<IReadOnlyList<Guid>, Task> validateQuota, CancellationToken ct)
+    public async Task AddAsync(Booking booking, int activeBookingLimit, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
         var userKey = booking.UserId.ToString("D");
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({userKey}, 0))", ct);
-        var activeEventIds = await dbContext.Bookings
-            .Where(item => item.UserId == booking.UserId &&
-                (item.Status == BookingStatus.Pending || item.Status == BookingStatus.Confirmed))
-            .Select(item => item.EventId)
-            .ToListAsync(ct);
-        await validateQuota(activeEventIds);
+        var activeCount = await dbContext.Bookings.CountAsync(item => item.UserId == booking.UserId &&
+            (item.Status == BookingStatus.Pending || item.Status == BookingStatus.Confirmed), ct);
+        if (activeCount >= activeBookingLimit)
+            throw new ActiveBookingLimitExceededException(activeBookingLimit);
 
         var entry = dbContext.Bookings.Add(booking);
         await dbContext.SaveChangesAsync(ct);
@@ -30,7 +29,7 @@ public sealed class BookingRepository(BookingsDbContext dbContext) : IBookingRep
     public Task<Booking?> GetAsync(Guid bookingId, CancellationToken ct) =>
         dbContext.Bookings.AsNoTracking().SingleOrDefaultAsync(item => item.Id == bookingId, ct);
 
-    public async Task<Booking?> ChangeAsync(Guid bookingId, Func<Booking, Task> change, CancellationToken ct)
+    public async Task<Booking?> ChangeAsync(Guid bookingId, Action<Booking> change, CancellationToken ct)
     {
         await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
         var rows = await dbContext.Bookings
@@ -42,7 +41,11 @@ public sealed class BookingRepository(BookingsDbContext dbContext) : IBookingRep
 
         try
         {
-            await change(booking);
+            var previousStatus = booking.Status;
+            change(booking);
+            if (booking.Status != previousStatus && booking.Status is (BookingStatus.Confirmed or BookingStatus.Cancelled))
+                dbContext.BookingOutbox.Add(new BookingOutboxMessage(booking));
+
             await dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return booking;
@@ -53,14 +56,10 @@ public sealed class BookingRepository(BookingsDbContext dbContext) : IBookingRep
         }
     }
 
-    public async Task<IReadOnlyList<Guid>> GetWorkIdsAsync(DateTime confirmBefore, CancellationToken ct) =>
+    public async Task<IReadOnlyList<Guid>> GetPendingIdsAsync(DateTime confirmBefore, CancellationToken ct) =>
         await dbContext.Bookings
-            .Where(item => item.ReleasePending || (item.Status == BookingStatus.Pending && item.CreatedAt <= confirmBefore))
+            .Where(item => item.Status == BookingStatus.Pending && item.CreatedAt <= confirmBefore)
             .OrderBy(item => item.CreatedAt)
             .Select(item => item.Id)
             .ToListAsync(ct);
-
-    public Task DeleteRejectedAsync(Guid bookingId, CancellationToken ct) =>
-        dbContext.Bookings.Where(item => item.Id == bookingId && item.Status == BookingStatus.Rejected)
-            .ExecuteDeleteAsync(ct);
 }

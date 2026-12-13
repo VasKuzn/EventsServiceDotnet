@@ -1,11 +1,12 @@
 using EventsService.Application.DataTransferObjects.Events;
+using EventsService.Contracts;
 
 namespace EventsService.Application.Interfaces.Events
 {
     public interface IEventService
     {
-        public Task<bool> ReserveSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct);
-        public Task ReleaseSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct);
+        public Task<bool> ReserveSeatsAsync(BookingConfirmed booking, CancellationToken ct);
+        public Task<bool> ReleaseSeatsAsync(BookingCancelled booking, CancellationToken ct);
         public Task<EventResponseDto?> GetEventAsync(Guid id, CancellationToken cancellationToken);
         public Task<PaginatedResult<EventResponseDto>> GetEventsAsync(string? title, DateTime? from, DateTime? to, int page, int pageSize, CancellationToken cancellationToken = default);
         public Task<EventResponseDto> CreateEventAsync(CreateEventDto eventModel, CancellationToken cancellationToken);

@@ -1,8 +1,8 @@
 using EventsService.Application.Interfaces.Events;
 using EventsService.Application.Services;
 using EventsService.Infrastructure.DataAccess;
+using EventsService.Infrastructure.Messaging;
 using EventsService.Infrastructure.Repositories;
-using EventsService.Presentation.Security;
 using EventsService.Presentation.Exceptions;
 using EventsService.Presentation.OpenApi;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -36,6 +36,14 @@ builder.Services.AddDbContext<EventsDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Database")));
 builder.Services.AddScoped<IEventRepository, EventRepository>();
 builder.Services.AddScoped<IEventService, EventService>();
+builder.Services.AddOptions<KafkaConsumerOptions>()
+    .BindConfiguration("Kafka")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.BootstrapServers), "Kafka:BootstrapServers is required.")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.ConsumerGroup), "Kafka:ConsumerGroup is required.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<BookingTopicInitializer>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<BookingTopicInitializer>());
+builder.Services.AddHostedService<KafkaBookingConsumer>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
@@ -72,8 +80,6 @@ if (string.IsNullOrWhiteSpace(app.Configuration.GetConnectionString("Database"))
     throw new InvalidOperationException(
         $"ConnectionStrings:Database is required. The current environment is {app.Environment.EnvironmentName}. " +
         "For local development, set the connection string in this project's User Secrets and use its launch profile.");
-if (Encoding.UTF8.GetByteCount(app.Configuration["InternalApi:Key"] ?? string.Empty) < 32)
-    throw new InvalidOperationException("InternalApi:Key must contain at least 32 UTF-8 bytes.");
 if (Encoding.UTF8.GetByteCount(app.Configuration["Jwt:Secret"] ?? string.Empty) < 32 ||
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Issuer"]) ||
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Audience"]))
@@ -95,21 +101,6 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-var reservations = app.MapGroup("/internal/events/{eventId:guid}")
-    .ExcludeFromDescription()
-    .AddEndpointFilter<InternalRequestFilter>();
-reservations.MapGet("", async (Guid eventId, IEventService events, CancellationToken ct) =>
-{
-    await events.GetEventAsync(eventId, ct);
-    return Results.NoContent();
-});
-reservations.MapPut("/reservations/{bookingId:guid}", async (Guid eventId, Guid bookingId, IEventService events, CancellationToken ct) =>
-    await events.ReserveSeatAsync(eventId, bookingId, ct) ? Results.NoContent() : Results.StatusCode(StatusCodes.Status410Gone));
-reservations.MapDelete("/reservations/{bookingId:guid}", async (Guid eventId, Guid bookingId, IEventService events, CancellationToken ct) =>
-{
-    await events.ReleaseSeatAsync(eventId, bookingId, ct);
-    return Results.NoContent();
-});
 app.Run();
 
 public partial class Program { }

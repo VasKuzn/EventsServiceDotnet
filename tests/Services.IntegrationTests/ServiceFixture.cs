@@ -1,13 +1,15 @@
+using BookingsService.Application.Interfaces.Bookings;
+using BookingsService.Infrastructure.Messaging;
 using BookingsService.Presentation.Controllers;
+using EventsService.Contracts;
 using EventsService.Presentation.Controllers;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using System.Security.Cryptography;
+using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
 using UsersService.Presentation.Controllers;
 
@@ -19,12 +21,14 @@ public sealed class ServiceFixture : IAsyncLifetime
     private readonly string _suffix = Guid.NewGuid().ToString("N");
     private readonly string _jwtSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private PostgreSqlContainer? _container;
+    private KafkaContainer? _kafka;
     private string? _adminConnection;
     private ServiceFactory<AuthController>? _users;
     private ServiceFactory<EventsController>? _events;
     private ServiceFactory<BookingsController>? _bookings;
 
-    public volatile bool EventsInternalApiUnavailable;
+    public volatile bool PausePublishing;
+    public string KafkaBootstrapServers { get; private set; } = null!;
     public string InternalKey { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public string UsersConnection => ConnectionFor("users");
     public string EventsConnection => ConnectionFor("events");
@@ -32,6 +36,15 @@ public sealed class ServiceFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        var brokers = Environment.GetEnvironmentVariable("EVENTS_SERVICE_TEST_KAFKA");
+        if (string.IsNullOrWhiteSpace(brokers))
+        {
+            _kafka = new KafkaBuilder("confluentinc/cp-kafka:7.9.4").WithKRaft().Build();
+            await _kafka.StartAsync();
+            brokers = _kafka.GetBootstrapAddress();
+        }
+
+        KafkaBootstrapServers = brokers;
         var connection = Environment.GetEnvironmentVariable("EVENTS_SERVICE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection))
         {
@@ -54,13 +67,17 @@ public sealed class ServiceFixture : IAsyncLifetime
         }
 
         _users = CreateFactory<AuthController>(UsersConnection);
-        _events = CreateFactory<EventsController>(EventsConnection, new EventsOutage(this));
+        _events = CreateFactory<EventsController>(EventsConnection);
         using var users = Users();
         using var events = Events();
         var bookingsSettings = SettingsFor(BookingsConnection);
         bookingsSettings["Services:Users"] = users.BaseAddress!.AbsoluteUri;
-        bookingsSettings["Services:Events"] = events.BaseAddress!.AbsoluteUri;
-        _bookings = new ServiceFactory<BookingsController>(bookingsSettings);
+        _bookings = new ServiceFactory<BookingsController>(bookingsSettings, services =>
+        {
+            services.AddSingleton<KafkaBookingEventPublisher>();
+            services.AddSingleton<IBookingEventPublisher>(provider =>
+                new ControlledPublisher(this, provider.GetRequiredService<KafkaBookingEventPublisher>()));
+        });
         _bookings.UseKestrel(0);
         using var bookings = Bookings();
     }
@@ -77,6 +94,8 @@ public sealed class ServiceFixture : IAsyncLifetime
             await _events.DisposeAsync();
         if (_users is not null)
             await _users.DisposeAsync();
+        if (_kafka is not null)
+            await _kafka.DisposeAsync();
 
         if (_container is not null)
         {
@@ -97,9 +116,9 @@ public sealed class ServiceFixture : IAsyncLifetime
         }
     }
 
-    private ServiceFactory<TEntryPoint> CreateFactory<TEntryPoint>(string connection, IStartupFilter? filter = null) where TEntryPoint : class
+    private ServiceFactory<TEntryPoint> CreateFactory<TEntryPoint>(string connection) where TEntryPoint : class
     {
-        var factory = new ServiceFactory<TEntryPoint>(SettingsFor(connection), filter);
+        var factory = new ServiceFactory<TEntryPoint>(SettingsFor(connection));
         factory.UseKestrel(0);
         return factory;
     }
@@ -111,7 +130,9 @@ public sealed class ServiceFixture : IAsyncLifetime
         ["Jwt:Issuer"] = "integration-tests",
         ["Jwt:Audience"] = "integration-tests",
         ["Jwt:LifetimeMinutes"] = "10",
-        ["InternalApi:Key"] = InternalKey
+        ["InternalApi:Key"] = InternalKey,
+        ["Kafka:BootstrapServers"] = KafkaBootstrapServers,
+        ["Kafka:ConsumerGroup"] = "events-integration-" + _suffix
     };
 
     private string DatabaseFor(string service) => $"split_{service}_{_suffix}";
@@ -119,33 +140,29 @@ public sealed class ServiceFixture : IAsyncLifetime
     private string ConnectionFor(string service) =>
         new NpgsqlConnectionStringBuilder(_adminConnection) { Database = DatabaseFor(service), Pooling = false }.ConnectionString;
 
-    private sealed class ServiceFactory<TEntryPoint>(Dictionary<string, string?> settings, IStartupFilter? filter = null)
+    private sealed class ServiceFactory<TEntryPoint>(
+        Dictionary<string, string?> settings, Action<IServiceCollection>? configureServices = null)
         : WebApplicationFactory<TEntryPoint> where TEntryPoint : class
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Development");
             builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(settings));
-            if (filter is not null)
-                builder.ConfigureServices(services => services.AddSingleton(filter));
+            if (configureServices is not null)
+                builder.ConfigureServices(configureServices);
         }
     }
 
-    private sealed class EventsOutage(ServiceFixture fixture) : IStartupFilter
+    private sealed class ControlledPublisher(ServiceFixture fixture, KafkaBookingEventPublisher publisher) : IBookingEventPublisher
     {
-        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
-        {
-            app.Use(async (context, continueRequest) =>
-            {
-                if (fixture.EventsInternalApiUnavailable && context.Request.Path.StartsWithSegments("/internal"))
-                {
-                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                    return;
-                }
+        public Task PublishAsync(BookingConfirmed notification, CancellationToken ct) =>
+            fixture.PausePublishing
+                ? Task.FromException(new IOException("Simulated Kafka delivery failure."))
+                : publisher.PublishAsync(notification, ct);
 
-                await continueRequest(context);
-            });
-            next(app);
-        };
+        public Task PublishAsync(BookingCancelled notification, CancellationToken ct) =>
+            fixture.PausePublishing
+                ? Task.FromException(new IOException("Simulated Kafka delivery failure."))
+                : publisher.PublishAsync(notification, ct);
     }
 }

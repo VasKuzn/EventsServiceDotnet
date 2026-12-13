@@ -1,16 +1,17 @@
 using EventsService.Application.DataTransferObjects.Events;
 using EventsService.Application.Interfaces.Events;
+using EventsService.Contracts;
 using EventsService.Domain.SystemExceptions;
 
 namespace EventsService.Application.Services
 {
     public sealed class EventService(IEventRepository eventRepository) : IEventService
     {
-        public Task<bool> ReserveSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct) =>
-            eventRepository.ReserveSeatAsync(eventId, bookingId, ct);
+        public Task<bool> ReserveSeatsAsync(BookingConfirmed booking, CancellationToken ct) =>
+            eventRepository.ReserveSeatsAsync(booking.EventId, booking.BookingId, booking.SeatCount, booking.ConfirmedAt.UtcDateTime, ct);
 
-        public Task ReleaseSeatAsync(Guid eventId, Guid bookingId, CancellationToken ct) =>
-            eventRepository.ReleaseSeatAsync(eventId, bookingId, ct);
+        public Task<bool> ReleaseSeatsAsync(BookingCancelled booking, CancellationToken ct) =>
+            eventRepository.ReleaseSeatsAsync(booking.EventId, booking.BookingId, ct);
 
         public async Task<EventResponseDto> CreateEventAsync(CreateEventDto eventModel, CancellationToken cancellationToken)
         {

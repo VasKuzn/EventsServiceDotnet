@@ -2,6 +2,7 @@ using BookingsService.Application.Interfaces.Bookings;
 using BookingsService.Application.Services;
 using BookingsService.Infrastructure.BackgroundServices;
 using BookingsService.Infrastructure.DataAccess;
+using BookingsService.Infrastructure.Messaging;
 using BookingsService.Infrastructure.Repositories;
 using BookingsService.Presentation.Configuration;
 using BookingsService.Presentation.Exceptions;
@@ -38,8 +39,14 @@ builder.Services.AddDbContext<BookingsDbContext>(options =>
 builder.Services.AddScoped<IBookingRepository, BookingRepository>();
 builder.Services.AddScoped<BookingService>();
 builder.Services.AddScoped<IBookingService>(provider => provider.GetRequiredService<BookingService>());
-builder.Services.AddServiceClients(builder.Configuration);
+builder.Services.AddUsersClient(builder.Configuration);
+builder.Services.AddOptions<KafkaProducerOptions>()
+    .BindConfiguration("Kafka")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.BootstrapServers), "Kafka:BootstrapServers is required.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<IBookingEventPublisher, KafkaBookingEventPublisher>();
 builder.Services.AddHostedService<BookingProcessingBackgroundService>();
+builder.Services.AddHostedService<BookingOutboxBackgroundService>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
@@ -72,7 +79,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
-app.Configuration.ValidateServiceAddresses();
+_ = ServiceClients.ReadUsersAddress(app.Configuration);
 if (string.IsNullOrWhiteSpace(app.Configuration.GetConnectionString("Database")))
     throw new InvalidOperationException(
         $"ConnectionStrings:Database is required. The current environment is {app.Environment.EnvironmentName}. " +

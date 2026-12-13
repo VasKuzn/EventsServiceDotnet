@@ -32,24 +32,24 @@ public sealed class EventTests
     }
 
     [Fact]
-    public void ReserveSeat_TakesOneSeatAndRejectsAnotherWhenSoldOut()
+    public void ReserveSeats_TakesOneSeatAndRejectsAnotherWhenSoldOut()
     {
         var eventEntity = CreateEvent(Guid.NewGuid(), 1);
         var beforeStart = StartAt.AddMinutes(-1);
 
-        eventEntity.ReserveSeat(beforeStart);
+        eventEntity.ReserveSeats(beforeStart);
 
         Assert.Equal(0, eventEntity.AvailableSeats);
-        Assert.Throws<NoAvailableSeatsException>(() => eventEntity.ReserveSeat(beforeStart));
+        Assert.Throws<NoAvailableSeatsException>(() => eventEntity.ReserveSeats(beforeStart));
         Assert.Equal(0, eventEntity.AvailableSeats);
     }
 
     [Fact]
-    public void ReserveSeat_RejectsAtStartTime()
+    public void ReserveSeats_RejectsAtStartTime()
     {
         var eventEntity = CreateEvent(Guid.NewGuid(), 1);
 
-        Assert.Throws<EventAlreadyStartedException>(() => eventEntity.ReserveSeat(StartAt));
+        Assert.Throws<EventAlreadyStartedException>(() => eventEntity.ReserveSeats(StartAt));
         Assert.Equal(1, eventEntity.AvailableSeats);
     }
 
@@ -57,13 +57,26 @@ public sealed class EventTests
     public void ReleaseSeats_RecoversCapacity_AndRejectsAnExtraRelease()
     {
         var eventEntity = CreateEvent(Guid.NewGuid(), 1);
-        eventEntity.ReserveSeat(StartAt.AddMinutes(-1));
+        eventEntity.ReserveSeats(StartAt.AddMinutes(-1));
 
         eventEntity.ReleaseSeats();
 
         Assert.Equal(1, eventEntity.AvailableSeats);
         Assert.Throws<ValidationException>(() => eventEntity.ReleaseSeats());
         Assert.Equal(1, eventEntity.AvailableSeats);
+    }
+
+    [Fact]
+    public void ReserveAndReleaseSeats_UseRequestedQuantity()
+    {
+        var eventEntity = CreateEvent(Guid.NewGuid(), 3);
+
+        eventEntity.ReserveSeats(StartAt.AddMinutes(-1), 2);
+
+        Assert.Equal(1, eventEntity.AvailableSeats);
+        Assert.Throws<NoAvailableSeatsException>(() => eventEntity.ReserveSeats(StartAt.AddMinutes(-1), 2));
+        eventEntity.ReleaseSeats(2);
+        Assert.Equal(3, eventEntity.AvailableSeats);
     }
 
     [Fact]

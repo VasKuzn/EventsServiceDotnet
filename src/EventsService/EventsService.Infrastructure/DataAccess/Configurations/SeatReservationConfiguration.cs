@@ -13,6 +13,7 @@ internal sealed class SeatReservationConfiguration : IEntityTypeConfiguration<Se
         builder.Property(reservation => reservation.EventId).HasColumnName("event_id");
         builder.Property(reservation => reservation.BookingId).HasColumnName("booking_id");
         builder.Property(reservation => reservation.IsReleased).HasColumnName("is_released");
+        builder.Property(reservation => reservation.SeatCount).HasColumnName("seat_count").HasDefaultValue(1);
         builder.HasOne<Event>().WithMany().HasForeignKey(reservation => reservation.EventId).OnDelete(DeleteBehavior.Cascade);
     }
 }
