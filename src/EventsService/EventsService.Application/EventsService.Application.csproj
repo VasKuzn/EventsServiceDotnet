@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../EventsService.Domain/EventsService.Domain.csproj" />
+    <ProjectReference Include="../../EventsService.Contracts/EventsService.Contracts.csproj" />
+  </ItemGroup>
+</Project>

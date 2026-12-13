@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../UsersService.Domain/UsersService.Domain.csproj" />
+  </ItemGroup>
+</Project>
