@@ -1,8 +1,27 @@
 <Solution>
-  <Project Path="EventsService.Api/EventsService.Api.csproj" />
-  <Project Path="EventsService.Application/EventsService.Application.csproj" />
-  <Project Path="EventsService.Domain/EventsService.Domain.csproj" />
-  <Project Path="EventsService.Infrastructure/EventsService.Infrastructure.csproj" />
-  <Project Path="EventsService.IntegrationTests/EventsService.IntegrationTests.csproj" />
-  <Project Path="EventsService.Tests/EventsService.Tests.csproj" />
+  <Folder Name="/Contracts/">
+    <Project Path="src/EventsService.Contracts/EventsService.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="tests/Services.IntegrationTests/Services.IntegrationTests.csproj" />
+    <Project Path="tests/Services.UnitTests/Services.UnitTests.csproj" />
+  </Folder>
+  <Folder Name="/UsersService/">
+    <Project Path="src/UsersService/UsersService.Domain/UsersService.Domain.csproj" />
+    <Project Path="src/UsersService/UsersService.Application/UsersService.Application.csproj" />
+    <Project Path="src/UsersService/UsersService.Infrastructure/UsersService.Infrastructure.csproj" />
+    <Project Path="src/UsersService/UsersService.Presentation/UsersService.Presentation.csproj" />
+  </Folder>
+  <Folder Name="/EventsService/">
+    <Project Path="src/EventsService/EventsService.Domain/EventsService.Domain.csproj" />
+    <Project Path="src/EventsService/EventsService.Application/EventsService.Application.csproj" />
+    <Project Path="src/EventsService/EventsService.Infrastructure/EventsService.Infrastructure.csproj" />
+    <Project Path="src/EventsService/EventsService.Presentation/EventsService.Presentation.csproj" />
+  </Folder>
+  <Folder Name="/BookingsService/">
+    <Project Path="src/BookingsService/BookingsService.Domain/BookingsService.Domain.csproj" />
+    <Project Path="src/BookingsService/BookingsService.Application/BookingsService.Application.csproj" />
+    <Project Path="src/BookingsService/BookingsService.Infrastructure/BookingsService.Infrastructure.csproj" />
+    <Project Path="src/BookingsService/BookingsService.Presentation/BookingsService.Presentation.csproj" />
+  </Folder>
 </Solution>

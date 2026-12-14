@@ -1,0 +1,7 @@
+**
+!src/
+!src/**
+**/bin
+**/obj
+**/secrets.json
+**/appsettings.Local.json
