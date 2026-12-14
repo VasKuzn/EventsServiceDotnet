@@ -99,17 +99,20 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
     public async Task JwtBearer_RequiresAuthenticationForBookingsAndAdminForEventWrites()
     {
         using var bookings = fixture.Bookings();
+        bookings.DefaultRequestHeaders.Accept.ParseAdd("text/html");
         var eventId = Guid.NewGuid();
         using var anonymousBooking = await bookings.PostAsync($"/events/{eventId}/book", null);
-        Assert.Equal(HttpStatusCode.Unauthorized, anonymousBooking.StatusCode);
+        await AssertProblemDetailsAsync(anonymousBooking, HttpStatusCode.Unauthorized);
+        Assert.Contains(anonymousBooking.Headers.WwwAuthenticate, challenge => challenge.Scheme == "Bearer");
 
         using var events = Authorize(fixture.Events(), await RegisterAsync());
+        events.DefaultRequestHeaders.Accept.ParseAdd("text/html");
         using var create = await events.PostAsync("/events", null);
         using var update = await events.PutAsync($"/events/{eventId}", null);
         using var delete = await events.DeleteAsync($"/events/{eventId}");
-        Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, update.StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+        await AssertProblemDetailsAsync(create, HttpStatusCode.Forbidden);
+        await AssertProblemDetailsAsync(update, HttpStatusCode.Forbidden);
+        await AssertProblemDetailsAsync(delete, HttpStatusCode.Forbidden);
     }
 
     [Theory]
@@ -277,6 +280,14 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
     {
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
+    }
+
+    private static async Task AssertProblemDetailsAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal((int)status, problem.GetProperty("status").GetInt32());
     }
 
     private static async Task<Guid> CreateEventAsync(HttpClient client, int totalSeats)

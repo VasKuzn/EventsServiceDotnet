@@ -28,7 +28,7 @@ namespace UsersService.Infrastructure.Repositories
                 return true;
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException
-                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_users_login" })
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_users_login" })
             {
                 entry.State = EntityState.Detached;
                 return false;

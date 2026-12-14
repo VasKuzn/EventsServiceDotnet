@@ -93,7 +93,11 @@ using (var scope = app.Services.CreateScope())
     await scope.ServiceProvider.GetRequiredService<BookingsDbContext>().Database.MigrateAsync();
 
 app.UseExceptionHandler();
-app.UseStatusCodePages();
+app.UseStatusCodePages(context =>
+{
+    var httpContext = context.HttpContext;
+    return Results.Problem(statusCode: httpContext.Response.StatusCode).ExecuteAsync(httpContext);
+});
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
