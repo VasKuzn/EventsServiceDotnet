@@ -17,6 +17,14 @@ namespace EventsService.Presentation.Controllers
             var events = await eventService.GetEventsAsync(title, from, to, page, pageSize, cancellationToken);
             return Ok(events);
         }
+        [HttpGet("top")]
+        [ProducesResponseType(typeof(EventResponseDto[]), StatusCodes.Status200OK)]
+        public async Task<IActionResult> GetTopEvents(CancellationToken cancellationToken)
+        {
+            var events = await eventService.GetTopEventsAsync(cancellationToken);
+            return Ok(events);
+        }
+
         [HttpGet("{id}")]
         [ProducesResponseType(typeof(EventResponseDto), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
