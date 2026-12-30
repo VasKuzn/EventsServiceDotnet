@@ -209,6 +209,8 @@ public sealed class ServicesTests(ServiceFixture fixture) : IClassFixture<Servic
         var bookingPath = responses.First(response => response.IsSuccessStatusCode).Headers.Location!.AbsolutePath;
         using var deletion = await events.DeleteAsync($"/events/{eventId}");
         Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+        using var deletedEvent = await events.GetAsync($"/events/{eventId}");
+        Assert.Equal(HttpStatusCode.NotFound, deletedEvent.StatusCode);
         using var obsoleteBooking = await bookings.GetAsync(bookingPath);
         Assert.Equal(HttpStatusCode.OK, obsoleteBooking.StatusCode);
         using var cancelled = await bookings.DeleteAsync(bookingPath);

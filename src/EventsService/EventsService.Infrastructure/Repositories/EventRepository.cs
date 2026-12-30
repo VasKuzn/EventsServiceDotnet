@@ -82,6 +82,17 @@ namespace EventsService.Infrastructure.Repositories
             return await dbContext.Events.FirstOrDefaultAsync(e => e.Id == id, ct);
         }
 
+        public async Task<IReadOnlyList<Event>> GetTopEventsAsync(CancellationToken ct)
+        {
+            return await dbContext.Events.AsNoTracking()
+                .Where(e => e.TotalSeats > 0)
+                .OrderByDescending(e => (decimal)(e.TotalSeats - e.AvailableSeats) / e.TotalSeats)
+                .ThenBy(e => e.StartAt)
+                .ThenBy(e => e.Id)
+                .Take(10)
+                .ToListAsync(ct);
+        }
+
         public async Task<(IReadOnlyList<Event> Items, int TotalCount)> GetEventsAsync(
             string? title, DateTime? from, DateTime? to, int page, int pageSize, CancellationToken ct)
         {

@@ -44,7 +44,8 @@ public sealed class EventServiceTests
         Assert.NotNull(result);
         Assert.Equal(id, result.Id);
         Assert.Equal(input.Title, result.Title);
-        _cache.Verify(cache => cache.RemoveAsync($"events:detail:{id:D}", CancellationToken.None), Times.Once);
+        _cache.Verify(cache => cache.RemoveAsync($"event:{id:D}", CancellationToken.None), Times.Once);
+        _cache.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -70,7 +71,7 @@ public sealed class EventServiceTests
         var entity = new CreateEventDto { Title = "Event", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 }
             .ToEntity();
         var cachedEvent = EventResponseDto.FromEntity(entity);
-        _cache.Setup(cache => cache.GetAsync<EventResponseDto>($"events:detail:{entity.Id:D}", CancellationToken.None))
+        _cache.Setup(cache => cache.GetAsync<EventResponseDto>($"event:{entity.Id:D}", CancellationToken.None))
             .ReturnsAsync(cachedEvent);
 
         var result = await Service.GetEventAsync(entity.Id, CancellationToken.None);
@@ -84,7 +85,7 @@ public sealed class EventServiceTests
     {
         var entity = new CreateEventDto { Title = "Event", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 }
             .ToEntity();
-        var key = $"events:detail:{entity.Id:D}";
+        var key = $"event:{entity.Id:D}";
         _cache.Setup(cache => cache.GetAsync<EventResponseDto>(key, CancellationToken.None))
             .ReturnsAsync((EventResponseDto?)null);
         _repository.Setup(repo => repo.GetEventAsync(entity.Id, CancellationToken.None)).ReturnsAsync(entity);
@@ -105,6 +106,39 @@ public sealed class EventServiceTests
         await Assert.ThrowsAsync<NotFoundException>(() => Service.GetEventAsync(id, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task GetTopEventsAsync_ReturnsCachedEmptyRanking()
+    {
+        _cache.Setup(cache => cache.GetAsync<EventResponseDto[]>("events:top10", CancellationToken.None))
+            .ReturnsAsync(Array.Empty<EventResponseDto>());
+
+        var result = await Service.GetTopEventsAsync(CancellationToken.None);
+
+        Assert.Empty(result);
+        _repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task GetTopEventsAsync_CachesRankingOnCacheMiss()
+    {
+        var entity = new CreateEventDto { Title = "Event", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 }
+            .ToEntity();
+        _cache.Setup(cache => cache.GetAsync<EventResponseDto[]>("events:top10", CancellationToken.None))
+            .ReturnsAsync((EventResponseDto[]?)null);
+        _repository.Setup(repo => repo.GetTopEventsAsync(CancellationToken.None))
+            .ReturnsAsync(new[] { entity });
+
+        var result = await Service.GetTopEventsAsync(CancellationToken.None);
+
+        var expected = EventResponseDto.FromEntity(entity);
+        Assert.Equal(expected, Assert.Single(result));
+        _cache.Verify(cache => cache.SetAsync(
+            "events:top10",
+            It.Is<EventResponseDto[]>(events => events.Length == 1 && events[0] == expected),
+            TimeSpan.FromMinutes(2),
+            CancellationToken.None), Times.Once);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -114,8 +148,13 @@ public sealed class EventServiceTests
         _repository.Setup(repo => repo.DeleteEventAsync(id, CancellationToken.None)).ReturnsAsync(existed);
 
         if (existed)
+        {
             Assert.True(await Service.DeleteEventAsync(id, CancellationToken.None));
+            _cache.Verify(cache => cache.RemoveAsync($"event:{id:D}", CancellationToken.None), Times.Once);
+        }
         else
             await Assert.ThrowsAsync<NotFoundException>(() => Service.DeleteEventAsync(id, CancellationToken.None));
+
+        _cache.VerifyNoOtherCalls();
     }
 }

@@ -8,7 +8,9 @@ namespace EventsService.Application.Services
 {
     public sealed class EventService(IEventRepository eventRepository, ICacheService cache) : IEventService
     {
+        private const string TopEventsCacheKey = "events:top10";
         private static readonly TimeSpan EventCacheLifetime = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan TopEventsCacheLifetime = TimeSpan.FromMinutes(2);
 
         public async Task<bool> ReserveSeatsAsync(BookingConfirmed booking, CancellationToken ct)
         {
@@ -61,6 +63,18 @@ namespace EventsService.Application.Services
             return response;
         }
 
+        public async Task<IReadOnlyList<EventResponseDto>> GetTopEventsAsync(CancellationToken cancellationToken)
+        {
+            var cachedEvents = await cache.GetAsync<EventResponseDto[]>(TopEventsCacheKey, cancellationToken);
+            if (cachedEvents is not null)
+                return cachedEvents;
+
+            var events = await eventRepository.GetTopEventsAsync(cancellationToken);
+            var response = events.Select(EventResponseDto.FromEntity).ToArray();
+            await cache.SetAsync(TopEventsCacheKey, response, TopEventsCacheLifetime, cancellationToken);
+            return response;
+        }
+
         public async Task<PaginatedResult<EventResponseDto>> GetEventsAsync(string? title = null, DateTime? from = null, DateTime? to = null, int page = 1, int pageSize = 10, CancellationToken cancellationToken = default)
         {
             var (events, totalCount) = await eventRepository.GetEventsAsync(title, from, to, page, pageSize, cancellationToken);
@@ -84,6 +98,6 @@ namespace EventsService.Application.Services
             return EventResponseDto.FromEntity(updatedEvent);
         }
 
-        private static string EventCacheKey(Guid id) => $"events:detail:{id:D}";
+        private static string EventCacheKey(Guid id) => $"event:{id:D}";
     }
 }
