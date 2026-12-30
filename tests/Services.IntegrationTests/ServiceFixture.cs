@@ -125,7 +125,7 @@ public sealed class ServiceFixture : IAsyncLifetime
     private Dictionary<string, string?> SettingsFor(string connection) => new()
     {
         ["ConnectionStrings:Database"] = connection,
-        ["ConnectionStrings:Redis"] = Environment.GetEnvironmentVariable("EVENTS_SERVICE_TEST_REDIS")
+        ["Redis:ConnectionString"] = Environment.GetEnvironmentVariable("EVENTS_SERVICE_TEST_REDIS")
             ?? "127.0.0.1:1,connectTimeout=1000,connectRetry=0,asyncTimeout=1000",
         ["Jwt:Secret"] = JwtSecret,
         ["Jwt:Issuer"] = JwtIssuer,

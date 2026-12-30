@@ -40,6 +40,8 @@ API работают со своими базами. Межсервисный о
 
 EventsService использует Cache-Aside. При промахе сервис читает данные из PostgreSQL и записывает результат в Redis. Если Redis недоступен, сервис пишет предупреждение в лог и обслуживает запрос через PostgreSQL.
 
+Адрес Redis и сроки жизни ключей заданы в секции `Redis` файла `appsettings.json`. Значения можно переопределить переменными окружения `Redis__ConnectionString`, `Redis__EventTtl` и `Redis__TopEventsTtl`. TTL задаются положительными интервалами в формате `чч:мм:сс`.
+
 | Маршрут | Ключ Redis | TTL | Стратегия |
 | --- | --- | --- | --- |
 | `GET /events/{id}` | `event:{id}` | 30 секунд | Карточку часто читают повторно, а число свободных мест может измениться между запросами. Короткий TTL ограничивает срок хранения устаревшей карточки, если удалить ключ сразу не удалось. |
@@ -52,6 +54,8 @@ EventsService использует Cache-Aside. При промахе серви
 ## Запуск в Docker
 
 [Compose](compose.yaml) запускает три API, три отдельных PostgreSQL, Kafka и Redis. Каждый API собирается своим многоступенчатым Dockerfile из каталога сервиса в `src/`. После применения миграций API отвечает на `GET /health`. Одноразовый контейнер `kafka-volume-init` назначает владельца тома Kafka и завершается с кодом `0`.
+
+Контейнер `eventapi-redis` использует образ `redis:7.2-alpine` и проверяет готовность командой `redis-cli ping`. EventsService обращается к нему по адресу `redis:6379` и может запускаться при недоступном Redis.
 
 Из каталога с решением создайте локальный `.env`, если его ещё нет:
 
@@ -80,7 +84,7 @@ docker compose up -d kafka redis
 
 Для запущенных на компьютере API адрес Kafka по умолчанию — `localhost:9092`. Если поменяли `KAFKA_PORT`, используйте этот порт в `Kafka:BootstrapServers` сервисов Events и Bookings. EventsService использует группу `Kafka:ConsumerGroup` со значением `events-service` по умолчанию. Все экземпляры EventsService, работающие с одной БД, используют одно и то же имя группы.
 
-EventsService читает адрес Redis из `ConnectionStrings:Redis`. Значения по умолчанию — `localhost:6379` при локальном запуске и `redis:6379` в сети Compose.
+При локальном запуске EventsService подключается к `localhost:6379`. Если поменяли внешний порт Redis через `REDIS_PORT`, укажите его в `Redis:ConnectionString` локального EventsService.
 
 При первом запуске создайте три базы через pgAdmin или выполните команды в `psql`:
 

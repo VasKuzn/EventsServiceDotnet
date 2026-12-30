@@ -1,7 +1,9 @@
+using EventsService.Application.Caching;
 using EventsService.Application.DataTransferObjects.Events;
 using EventsService.Application.Interfaces.Caching;
 using EventsService.Application.Interfaces.Events;
 using EventsService.Application.Services;
+using EventsService.Contracts;
 using EventsService.Domain.Models;
 using EventsService.Domain.SystemExceptions;
 using Moq;
@@ -11,9 +13,14 @@ namespace Services.UnitTests.Events;
 public sealed class EventServiceTests
 {
     private static readonly DateTimeOffset StartAt = new(2035, 1, 1, 12, 0, 0, TimeSpan.FromHours(5));
+    private static readonly EventCacheOptions CacheOptions = new()
+    {
+        EventTtl = TimeSpan.FromSeconds(45),
+        TopEventsTtl = TimeSpan.FromMinutes(3)
+    };
     private readonly Mock<IEventRepository> _repository = new(MockBehavior.Strict);
     private readonly Mock<ICacheService> _cache = new();
-    private EventService Service => new(_repository.Object, _cache.Object);
+    private EventService Service => new(_repository.Object, _cache.Object, CacheOptions);
 
     [Fact]
     public async Task CreateEventAsync_PassesUtcTimesAndReturnsCreatedEvent()
@@ -29,17 +36,22 @@ public sealed class EventServiceTests
         Assert.Equal(input.StartAt.UtcDateTime, result.StartAt);
         Assert.Equal(input.EndAt.UtcDateTime, result.EndAt);
         Assert.Equal(4, result.AvailableSeats);
+        _cache.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task UpdateEventAsync_PassesEventIdAndReturnsSavedEvent()
+    public async Task UpdateEventAsync_InvalidatesCardAfterRepositoryWrite()
     {
         var id = Guid.NewGuid();
         var input = new UpdateEventDto { Title = "Updated", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 };
+        var savedEvent = new TaskCompletionSource<Event?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _repository.Setup(repo => repo.UpdateEventAsync(It.Is<Event>(entity => entity.Id == id), CancellationToken.None))
-            .ReturnsAsync((Event entity, CancellationToken _) => entity);
+            .Returns(savedEvent.Task);
 
-        var result = await Service.UpdateEventAsync(id, input, CancellationToken.None);
+        var update = Service.UpdateEventAsync(id, input, CancellationToken.None);
+        _cache.VerifyNoOtherCalls();
+        savedEvent.SetResult(input.ToEntity(id));
+        var result = await update;
 
         Assert.NotNull(result);
         Assert.Equal(id, result.Id);
@@ -94,7 +106,7 @@ public sealed class EventServiceTests
 
         var expected = EventResponseDto.FromEntity(entity);
         Assert.Equal(expected, result);
-        _cache.Verify(cache => cache.SetAsync(key, expected, TimeSpan.FromSeconds(30), CancellationToken.None), Times.Once);
+        _cache.Verify(cache => cache.SetAsync(key, expected, CacheOptions.EventTtl, CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -135,7 +147,7 @@ public sealed class EventServiceTests
         _cache.Verify(cache => cache.SetAsync(
             "events:top10",
             It.Is<EventResponseDto[]>(events => events.Length == 1 && events[0] == expected),
-            TimeSpan.FromMinutes(2),
+            CacheOptions.TopEventsTtl,
             CancellationToken.None), Times.Once);
     }
 
@@ -155,6 +167,41 @@ public sealed class EventServiceTests
         else
             await Assert.ThrowsAsync<NotFoundException>(() => Service.DeleteEventAsync(id, CancellationToken.None));
 
+        _cache.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReserveSeatsAsync_InvalidatesOnlyTheCardAfterSuccessfulReservation(bool reserved)
+    {
+        var booking = new BookingConfirmed(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 2, StartAt.AddDays(-1));
+        _repository.Setup(repo => repo.ReserveSeatsAsync(
+                booking.EventId, booking.BookingId, booking.SeatCount, booking.ConfirmedAt.UtcDateTime, CancellationToken.None))
+            .ReturnsAsync(reserved);
+
+        var result = await Service.ReserveSeatsAsync(booking, CancellationToken.None);
+
+        Assert.Equal(reserved, result);
+        _cache.Verify(cache => cache.RemoveAsync($"event:{booking.EventId:D}", CancellationToken.None),
+            reserved ? Times.Once() : Times.Never());
+        _cache.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReleaseSeatsAsync_InvalidatesOnlyTheCardAfterSuccessfulCancellation(bool released)
+    {
+        var booking = new BookingCancelled(Guid.NewGuid(), Guid.NewGuid());
+        _repository.Setup(repo => repo.ReleaseSeatsAsync(booking.EventId, booking.BookingId, CancellationToken.None))
+            .ReturnsAsync(released);
+
+        var result = await Service.ReleaseSeatsAsync(booking, CancellationToken.None);
+
+        Assert.Equal(released, result);
+        _cache.Verify(cache => cache.RemoveAsync($"event:{booking.EventId:D}", CancellationToken.None),
+            released ? Times.Once() : Times.Never());
         _cache.VerifyNoOtherCalls();
     }
 }

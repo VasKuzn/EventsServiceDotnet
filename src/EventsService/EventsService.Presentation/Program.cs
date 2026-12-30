@@ -1,3 +1,4 @@
+using EventsService.Application.Caching;
 using EventsService.Application.Interfaces.Caching;
 using EventsService.Application.Interfaces.Events;
 using EventsService.Application.Services;
@@ -38,12 +39,19 @@ builder.Services.AddHealthChecks();
 
 builder.Services.AddDbContext<EventsDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Database")));
-builder.Services.AddSingleton<IConnectionMultiplexer>(provider =>
+var redisConfiguration = builder.Configuration.GetRequiredSection("Redis");
+var redisConnectionString = redisConfiguration["ConnectionString"];
+if (string.IsNullOrWhiteSpace(redisConnectionString))
+    throw new InvalidOperationException("Redis:ConnectionString is required.");
+
+var cacheOptions = redisConfiguration.Get<EventCacheOptions>();
+if (cacheOptions is null || cacheOptions.EventTtl <= TimeSpan.Zero || cacheOptions.TopEventsTtl <= TimeSpan.Zero)
+    throw new InvalidOperationException("Redis:EventTtl and Redis:TopEventsTtl must be positive time spans.");
+
+builder.Services.AddSingleton(cacheOptions);
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
 {
-    var configuration = provider.GetRequiredService<IConfiguration>();
-    var connectionString = configuration.GetConnectionString("Redis")
-        ?? throw new InvalidOperationException("ConnectionStrings:Redis is required.");
-    var options = ConfigurationOptions.Parse(connectionString);
+    var options = ConfigurationOptions.Parse(redisConnectionString);
     options.AbortOnConnectFail = false;
     options.BacklogPolicy = BacklogPolicy.FailFast;
     return ConnectionMultiplexer.Connect(options);

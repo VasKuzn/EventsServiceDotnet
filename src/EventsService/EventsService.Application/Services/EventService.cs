@@ -1,3 +1,4 @@
+using EventsService.Application.Caching;
 using EventsService.Application.DataTransferObjects.Events;
 using EventsService.Application.Interfaces.Caching;
 using EventsService.Application.Interfaces.Events;
@@ -6,11 +7,9 @@ using EventsService.Domain.SystemExceptions;
 
 namespace EventsService.Application.Services
 {
-    public sealed class EventService(IEventRepository eventRepository, ICacheService cache) : IEventService
+    public sealed class EventService(IEventRepository eventRepository, ICacheService cache, EventCacheOptions cacheOptions) : IEventService
     {
         private const string TopEventsCacheKey = "events:top10";
-        private static readonly TimeSpan EventCacheLifetime = TimeSpan.FromSeconds(30);
-        private static readonly TimeSpan TopEventsCacheLifetime = TimeSpan.FromMinutes(2);
 
         public async Task<bool> ReserveSeatsAsync(BookingConfirmed booking, CancellationToken ct)
         {
@@ -59,7 +58,7 @@ namespace EventsService.Application.Services
                 throw new NotFoundException($"Сущность с Id: {id} не найдена");
 
             var response = EventResponseDto.FromEntity(foundEvent);
-            await cache.SetAsync(key, response, EventCacheLifetime, cancellationToken);
+            await cache.SetAsync(key, response, cacheOptions.EventTtl, cancellationToken);
             return response;
         }
 
@@ -71,7 +70,7 @@ namespace EventsService.Application.Services
 
             var events = await eventRepository.GetTopEventsAsync(cancellationToken);
             var response = events.Select(EventResponseDto.FromEntity).ToArray();
-            await cache.SetAsync(TopEventsCacheKey, response, TopEventsCacheLifetime, cancellationToken);
+            await cache.SetAsync(TopEventsCacheKey, response, cacheOptions.TopEventsTtl, cancellationToken);
             return response;
         }
 
