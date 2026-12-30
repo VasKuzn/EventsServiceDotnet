@@ -38,7 +38,7 @@ API работают со своими базами. Межсервисный о
 
 ## Запуск в Docker
 
-[Compose](compose.yaml) запускает три API, три отдельных PostgreSQL и Kafka. Каждый API собирается своим многоступенчатым Dockerfile из каталога сервиса в `src/`. После применения миграций API отвечает на `GET /health`. Одноразовый контейнер `kafka-volume-init` назначает владельца тома Kafka и завершается с кодом `0`.
+[Compose](compose.yaml) запускает три API, три отдельных PostgreSQL, Kafka и Redis. Каждый API собирается своим многоступенчатым Dockerfile из каталога сервиса в `src/`. После применения миграций API отвечает на `GET /health`. Одноразовый контейнер `kafka-volume-init` назначает владельца тома Kafka и завершается с кодом `0`.
 
 Из каталога с решением создайте локальный `.env`, если его ещё нет:
 
@@ -59,13 +59,15 @@ Swagger с кнопкой **Authorize** доступен по адресам и�
 
 ## Локальный запуск
 
-Для запуска API из терминала или IDE понадобятся .NET SDK 10, PostgreSQL и Kafka. Из каталога с решением можно поднять только брокер:
+Для запуска API из терминала или IDE понадобятся .NET SDK 10, PostgreSQL и Kafka. Для кеширования карточек событий можно запустить Redis вместе с брокером.
 
 ```powershell
-docker compose up -d kafka
+docker compose up -d kafka redis
 ```
 
 Для запущенных на компьютере API адрес Kafka по умолчанию — `localhost:9092`. Если поменяли `KAFKA_PORT`, используйте этот порт в `Kafka:BootstrapServers` сервисов Events и Bookings. EventsService использует группу `Kafka:ConsumerGroup` со значением `events-service` по умолчанию. Все экземпляры EventsService, работающие с одной БД, используют одно и то же имя группы.
+
+EventsService читает адрес Redis из `ConnectionStrings:Redis`. Значения по умолчанию — `localhost:6379` при локальном запуске и `redis:6379` в сети Compose. При сбое Redis сервис записывает предупреждение и читает карточку события из PostgreSQL.
 
 При первом запуске создайте три базы через pgAdmin или выполните команды в `psql`:
 

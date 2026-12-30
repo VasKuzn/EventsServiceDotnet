@@ -1,4 +1,5 @@
 using EventsService.Application.DataTransferObjects.Events;
+using EventsService.Application.Interfaces.Caching;
 using EventsService.Application.Interfaces.Events;
 using EventsService.Application.Services;
 using EventsService.Domain.Models;
@@ -11,7 +12,8 @@ public sealed class EventServiceTests
 {
     private static readonly DateTimeOffset StartAt = new(2035, 1, 1, 12, 0, 0, TimeSpan.FromHours(5));
     private readonly Mock<IEventRepository> _repository = new(MockBehavior.Strict);
-    private EventService Service => new(_repository.Object);
+    private readonly Mock<ICacheService> _cache = new();
+    private EventService Service => new(_repository.Object, _cache.Object);
 
     [Fact]
     public async Task CreateEventAsync_PassesUtcTimesAndReturnsCreatedEvent()
@@ -42,6 +44,7 @@ public sealed class EventServiceTests
         Assert.NotNull(result);
         Assert.Equal(id, result.Id);
         Assert.Equal(input.Title, result.Title);
+        _cache.Verify(cache => cache.RemoveAsync($"events:detail:{id:D}", CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -59,6 +62,38 @@ public sealed class EventServiceTests
         Assert.Equal(7, result.TotalCount);
         Assert.Equal(3, result.Page);
         Assert.Equal(5, result.PageSize);
+    }
+
+    [Fact]
+    public async Task GetEventAsync_ReturnsCachedEvent()
+    {
+        var entity = new CreateEventDto { Title = "Event", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 }
+            .ToEntity();
+        var cachedEvent = EventResponseDto.FromEntity(entity);
+        _cache.Setup(cache => cache.GetAsync<EventResponseDto>($"events:detail:{entity.Id:D}", CancellationToken.None))
+            .ReturnsAsync(cachedEvent);
+
+        var result = await Service.GetEventAsync(entity.Id, CancellationToken.None);
+
+        Assert.Equal(cachedEvent, result);
+        _repository.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task GetEventAsync_ReadsDatabaseAndCachesResultOnCacheMiss()
+    {
+        var entity = new CreateEventDto { Title = "Event", StartAt = StartAt, EndAt = StartAt.AddHours(1), TotalSeats = 4 }
+            .ToEntity();
+        var key = $"events:detail:{entity.Id:D}";
+        _cache.Setup(cache => cache.GetAsync<EventResponseDto>(key, CancellationToken.None))
+            .ReturnsAsync((EventResponseDto?)null);
+        _repository.Setup(repo => repo.GetEventAsync(entity.Id, CancellationToken.None)).ReturnsAsync(entity);
+
+        var result = await Service.GetEventAsync(entity.Id, CancellationToken.None);
+
+        var expected = EventResponseDto.FromEntity(entity);
+        Assert.Equal(expected, result);
+        _cache.Verify(cache => cache.SetAsync(key, expected, TimeSpan.FromSeconds(30), CancellationToken.None), Times.Once);
     }
 
     [Fact]
